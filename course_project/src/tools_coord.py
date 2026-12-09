@@ -1,6 +1,6 @@
-"""Coordinator-side summary comparison tools (strictly zero row-level data access).
+"""协调器侧跨节点摘要对照工具（严格零行级数据访问）。
 
-All tools operate EXCLUSIVELY on node JSON summaries returned by NodeSandbox.
+所有工具仅接收并处理各节点 NodeSandbox 返回的 JSON 统计摘要，绝不接触任何原始样本行。
 """
 
 from __future__ import annotations
@@ -14,19 +14,20 @@ from .tools_node import NodeSandbox, assert_summary_safe
 
 
 class CoordinatorToolkit:
-    """Stateless/summary-only diagnostic tools for the Coordinator Agent."""
+    """协调智能体专用的无状态/纯摘要级跨节点诊断工具集。"""
 
     def __init__(self, node_sandboxes: Dict[str, NodeSandbox]) -> None:
-        # Coordinator holds references ONLY to NodeSandbox.call_tool (never accesses _df directly)
+        # 协调器仅持有各节点 NodeSandbox.call_tool 的调度引用，绝不直接访问底层 _df
         self._node_ids = sorted(node_sandboxes.keys())
         self._dispatch = {nid: sb.call_tool for nid, sb in node_sandboxes.items()}
 
     def query_node(self, node: str, tool: str, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Execute a whitelisted read-only diagnostic tool on a single node and return its summary."""
+        """向指定节点下发一次白名单内的只读诊断工具调用（补查），并返回其统计摘要。"""
         if node not in self._dispatch:
             return {"error": f"Unknown node '{node}'. Valid nodes: {self._node_ids}"}
         call_args = dict(args or {})
         res = self._dispatch[node](tool, **call_args)
+        # 二次安全校验，确保补查返回值同样满足行级隔离要求
         assert_summary_safe(res)
         return res
 
@@ -35,20 +36,19 @@ class CoordinatorToolkit:
         quantile_summaries: Dict[str, Dict[str, Any]],
         schema_summaries: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
-        """Compare per-node anchor quantiles across nodes via robust cross-node median ratios.
+        """基于稳健跨节点中位数比值，横向对照各节点的锚点分位数（用于定位单位漂移与语义别名）。
 
-        Returns:
-          - `column_ratios`: for each column with any notable ratio deviation (|log10| >= 0.35),
-            per-node median, reference median, ratio, and log10_ratio.
-          - `all_columns_max_abs_log10`: compact overview across all shared columns.
-          - `unmapped_vs_missing_candidates`: for each node with unmapped columns, compares
-            their Benign quantiles against the reference Benign quantiles of missing canonical cols.
+        返回值包含：
+        - `flagged_scale_shifts`: 出现显著比例偏差（|log10| >= 0.35）的特征列及其各节点数值、参考中位数与比值；
+        - `all_columns_max_abs_log10`: 所有共享列的最大绝对 log10 偏差概览；
+        - `unmapped_vs_missing_candidates`: 将未映射列与缺失标准列在其他节点的正常流量分位数做对比，辅助别名映射。
         """
         node_ids = sorted(quantile_summaries.keys())
-        # Collect all columns present in >=2 nodes
+        # 汇总在至少 2 个节点中出现的特征列分位数
         col_nodes: Dict[str, Dict[str, float]] = {}
         col_nodes_p75: Dict[str, Dict[str, float]] = {}
 
+        # 1. 收集各节点在同一特征列上的代表值（p50 > 0 时取 p50，零膨胀列回退到正值中位数 p50_pos）
         for nid in node_ids:
             qmap = quantile_summaries[nid].get("quantiles", {})
             for col, stats in qmap.items():
@@ -57,7 +57,6 @@ class CoordinatorToolkit:
                 p50 = stats.get("p50")
                 p50_pos = stats.get("p50_pos")
                 p75 = stats.get("p75")
-                # Prefer p50 if > 0, else p50_pos (handles zero-inflated columns like dbytes/dload)
                 rep_val = p50 if (p50 is not None and p50 > 0) else p50_pos
                 if rep_val is not None and rep_val > 0:
                     col_nodes.setdefault(col, {})[nid] = float(rep_val)
@@ -68,6 +67,7 @@ class CoordinatorToolkit:
         overview_max_log10: Dict[str, float] = {}
         ref_medians: Dict[str, float] = {}
 
+        # 2. 计算各节点相对全局中位数参考值 ref 的倍比，|log10(ratio)| >= 0.35（约 2.24 倍以上）标为疑似量纲漂移
         for col, nvals in sorted(col_nodes.items()):
             if len(nvals) < 2:
                 continue
@@ -95,7 +95,8 @@ class CoordinatorToolkit:
                     "per_node": per_node,
                 }
 
-        # Match unmapped columns against missing canonical columns using Benign quantile similarity
+        # 3. 语义别名匹配辅助：将节点未映射列（unmapped）与该节点缺失的标准列（missing_canonical）
+        #    在其他健康节点上的正常流量分位数（p50/p90/zero_frac）做对照，供协调智能体确认重命名映射
         alias_hints: Dict[str, Any] = {}
         if schema_summaries:
             for nid, sp in sorted(schema_summaries.items()):
@@ -104,7 +105,7 @@ class CoordinatorToolkit:
                 if not unmapped or not missing_canon:
                     continue
                 unmapped_profs = sp.get("unmapped_profiles", {})
-                # Gather reference profiles of missing canonical cols from OTHER nodes
+                # 从其他健康节点收集该缺失标准列的分位数参考值（p50 / p90 / zero_frac）
                 missing_refs: Dict[str, Dict[str, Optional[float]]] = {}
                 for mc in missing_canon:
                     other_p50s, other_p90s, other_z = [], [], []
@@ -138,7 +139,7 @@ class CoordinatorToolkit:
 
     @staticmethod
     def compare_mi(mi_summaries: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-        """Cross-node feature-label MI outlier analysis (detects single-node shortcut columns)."""
+        """跨节点特征-标签互信息（MI）离群分析，用于精准揪出仅在单个节点上异常高相关的伪快捷泄漏列。"""
         node_ids = sorted(mi_summaries.keys())
         col_mi: Dict[str, Dict[str, float]] = {}
         for nid in node_ids:
@@ -146,6 +147,7 @@ class CoordinatorToolkit:
             for col, val in mn.items():
                 col_mi.setdefault(col, {})[nid] = float(val)
 
+        # 使用稳健 Z-score（基于中位数与 MAD）衡量单节点 MI 相对于其他节点的异常突刺，识别伪快捷列
         rows: List[Dict[str, Any]] = []
         for col, nvals in col_mi.items():
             if len(nvals) < 2:
@@ -153,7 +155,8 @@ class CoordinatorToolkit:
             vals = np.array([nvals[n] for n in sorted(nvals.keys())], dtype=np.float64)
             med = float(np.median(vals))
             mad = float(np.median(np.abs(vals - med)))
-            scale = max(1.4826 * mad, 0.02)  # floor prevents /0 when 3 nodes have ~0 MI
+            # 设置 0.02 下限，防止其他 3 个节点 MI 均接近 0 时发生除零
+            scale = max(1.4826 * mad, 0.02)
             max_node = max(nvals.items(), key=lambda kv: kv[1])[0]
             max_val = float(nvals[max_node])
             min_val = float(np.min(vals))
@@ -183,7 +186,7 @@ class CoordinatorToolkit:
 
     @staticmethod
     def aggregate_histograms(hist_summaries: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-        """Aggregate per-node class counts into a global histogram (counts only, zero samples)."""
+        """将各节点的类别计数直方图汇总为全局类别分布（仅汇总计数，零原始样本），用于识别全局罕见类。"""
         global_counts: Dict[str, int] = {}
         per_class_node_share: Dict[str, Dict[str, float]] = {}
         total_rows = 0
@@ -205,11 +208,12 @@ class CoordinatorToolkit:
             cls: round(float(cnt / max(1, total_rows)), 5)
             for cls, cnt in sorted(global_counts.items(), key=lambda kv: kv[1], reverse=True)
         }
+        # 识别全局罕见攻击类（总样本 < 1000 或全局占比 < 1%），防止本地清洗误删罕见攻击样本
         globally_rare = [
             cls for cls, cnt in sorted(global_counts.items())
             if cnt < 1000 or (cnt / max(1, total_rows)) < 0.01
         ]
-        # Identify nodes holding unique/concentrated rare classes
+        # 找出罕见类高度集中的节点（某罕见类 80% 以上样本都在该节点，即典型的 Non-IID 节点）
         rare_host_nodes = sorted(
             {
                 nid

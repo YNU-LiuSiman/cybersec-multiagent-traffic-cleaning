@@ -1,7 +1,8 @@
-"""Shared infrastructure layer: header cleanup, bad-row & Inf/NaN repair, regex schema alignment.
+"""共享基础预处理层（对应架构图模块 A）：负责表头清理、重复表头行剔除、Inf/NaN 修复与正则字段对齐。
 
-Used identically by ALL methods (baseline & proposed) so that regex alias alignment and basic
-CSV/header sanitization are NOT misattributed as LLM innovations.
+设计原则：
+所有对比基线方法与本多智能体系统均完全共享同一套基础预处理层，
+从而确保基础的正则列名对齐和 CSV/Parquet 格式清洗不会被误算作大模型的创新贡献。
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-# Canonical UNSW-NB15 schema (36 columns)
+# UNSW-NB15 标准 Schema（共 36 列：34 个网络流特征列 + 2 个标签列）
 UNSW_CANONICAL_COLS: List[str] = [
     "dur", "proto", "service", "state",
     "spkts", "dpkts", "sbytes", "dbytes",
@@ -27,11 +28,13 @@ UNSW_CANONICAL_COLS: List[str] = [
     "attack_cat", "label",
 ]
 
+# 类别型特征列与标签列定义；UNSW_RARE4_CLASSES 为 4 个高价值罕见攻击类别（后续需豁免清洗）
 UNSW_CATEGORICAL_COLS = {"proto", "service", "state", "attack_cat"}
 UNSW_LABEL_COLS = {"attack_cat", "label"}
 UNSW_RARE4_CLASSES = ("Analysis", "Backdoor", "Shellcode", "Worms")
 
-# Standard deterministic regex patterns for UNSW-NB15 (common naming variations only)
+# 确定性正则别名映射表：将常见命名变体（如 duration / src_bytes）统一映射到标准列名
+# （注意：所有基线方法与本系统均共享此层，确保基础正则清洗不被算作 LLM 的创新点）
 UNSW_REGEX_PATTERNS: List[Tuple[re.Pattern, str]] = [
     (re.compile(r"^(dur|duration|flow_dur|flow_duration)$", re.I), "dur"),
     (re.compile(r"^(proto|protocol)$", re.I), "proto"),
@@ -74,19 +77,21 @@ UNSW_REGEX_PATTERNS: List[Tuple[re.Pattern, str]] = [
 
 @dataclass
 class InfraReport:
-    rows_in: int = 0
-    rows_out: int = 0
-    bad_header_rows: int = 0
-    bad_header_indices: List[int] = field(default_factory=list)
-    inf_cells: int = 0
-    nan_cells_before: int = 0
-    nan_cells_after_inf: int = 0
-    corrupted_numeric_rows: int = 0
-    regex_mapped: Dict[str, str] = field(default_factory=dict)
-    unmapped_columns: List[str] = field(default_factory=list)
-    missing_canonical: List[str] = field(default_factory=list)
+    """记录基础预处理阶段的统计报告（行数变化、重复表头、Inf/NaN 数量、未映射列等）。"""
+    rows_in: int = 0                    # 输入原始行数
+    rows_out: int = 0                   # 预处理后输出行数
+    bad_header_rows: int = 0            # 检测并剔除的重复表头行数
+    bad_header_indices: List[int] = field(default_factory=list)  # 重复表头行的原始行号（最多保留前 20 个用于报告）
+    inf_cells: int = 0                  # 被替换为 NaN 的无穷大（+/-Inf）单元格总数
+    nan_cells_before: int = 0           # Inf 替换前的缺失值（NaN）单元格数
+    nan_cells_after_inf: int = 0        # Inf 替换后的缺失值（NaN）单元格数
+    corrupted_numeric_rows: int = 0     # 包含 NaN 或在非负物理列中出现负值的受损总行数
+    regex_mapped: Dict[str, str] = field(default_factory=dict)   # 成功通过正则对齐的“原始列名 -> 标准列名”映射
+    unmapped_columns: List[str] = field(default_factory=list)    # 仍未匹配到标准 Schema 的残留列名（可能是语义别名或快捷列）
+    missing_canonical: List[str] = field(default_factory=list)   # 当前节点缺失的标准列名
 
     def to_dict(self) -> Dict[str, Any]:
+        """将预处理报告转换为可序列化的字典格式。"""
         return {
             "rows_in": self.rows_in,
             "rows_out": self.rows_out,
@@ -103,6 +108,7 @@ class InfraReport:
 
 
 def _normalize_token(col: str) -> str:
+    """对列名做基础归一化：去除首尾空白、将空白/连字符替换为下划线并转小写。"""
     s = str(col).strip()
     s = re.sub(r"[\s\-]+", "_", s)
     s = re.sub(r"_+", "_", s)
@@ -113,22 +119,21 @@ def clean_unsw_infra(
     df: pd.DataFrame,
     canonical_cols: Sequence[str] = UNSW_CANONICAL_COLS,
 ) -> Tuple[pd.DataFrame, InfraReport]:
-    """Run shared infrastructure cleaning on a UNSW-NB15 node DataFrame.
+    """对单个 UNSW-NB15 节点数据表执行共享的基础预处理，返回 (清洗后数据表, 预处理报告)。
 
-    Steps:
-    1. Strip/normalize header whitespace.
-    2. Detect and remove repeated header rows.
-    3. Apply deterministic regex schema alignment (leaves unknown/residual aliases untouched).
-    4. Replace +/-Inf with NaN (recorded in report); coerce numeric columns safely while
-       preserving non-numeric categoricals and leaving NaN/dirty rows countable for diagnosis.
+    核心处理步骤：
+    1. 去除所有列名的首尾空白字符；
+    2. 检测并剔除混入数据体中的重复表头行；
+    3. 基于确定性正则规则进行字段名对齐（无法匹配的未知别名或快捷列保持原样，留给上层智能体诊断）；
+    4. 将 +/-Inf 替换为 NaN 并记录数量，同时安全地将数值列转为浮点类型（保留 NaN 与负值行以便后续审计）。
     """
     report = InfraReport(rows_in=len(df))
     out = df.copy()
 
-    # 1. Strip header whitespace
+    # 步骤 1：去除所有列名的首尾空白字符
     out.columns = [str(c).strip() for c in out.columns]
 
-    # 2. Detect repeated header rows
+    # 步骤 2：检测并剔除混入数据体中的重复表头行（例如拼接多份 CSV 时残留的列名行）
     col_names_lower = {c.lower() for c in out.columns}
     if len(out) > 0:
         first_col = out.columns[0]
@@ -138,7 +143,7 @@ def clean_unsw_infra(
         ) | (
             out[last_col].astype(str).str.strip().str.lower() == last_col.lower()
         )
-        # Also catch rows where >=3 cells equal their own column names
+        # 兜底检测：若前 6 列中有 >=3 个单元格的值与自身列名相同，也判定为重复表头行
         if not is_rep_hdr.any():
             sample_cols = list(out.columns[: min(6, len(out.columns))])
             matches = sum(
@@ -152,7 +157,7 @@ def clean_unsw_infra(
             report.bad_header_indices = [int(i) for i in bad_idx]
             out = out.loc[~is_rep_hdr].reset_index(drop=True)
 
-    # 3. Regex schema alignment
+    # 步骤 3：基于正则规则进行字段名标准化对齐；无法匹配的残留语义别名保留原样供上层智能体诊断
     rename_map: Dict[str, str] = {}
     used_targets = set()
     for col in out.columns:
@@ -172,11 +177,12 @@ def clean_unsw_infra(
 
     out = out.rename(columns=rename_map)
 
+    # 记录仍未对齐的列名（unmapped_columns）以及缺失的标准列名（missing_canonical）
     canonical_set = set(canonical_cols)
     report.unmapped_columns = [c for c in out.columns if c not in canonical_set]
     report.missing_canonical = [c for c in canonical_cols if c not in out.columns]
 
-    # 4. Numeric coercion and Inf -> NaN
+    # 步骤 4：数值列类型转换与 +/-Inf -> NaN 替换（保留 NaN 和负值行，留给后续沙箱/执行器审计）
     report.nan_cells_before = int(out.isna().sum().sum())
     inf_total = 0
     for col in out.columns:
@@ -191,7 +197,7 @@ def clean_unsw_infra(
                 inf_total += cnt
                 out[col] = out[col].replace([np.inf, -np.inf], np.nan)
         else:
-            # Try numeric coercion if mostly numeric (e.g., corrupted string rows in a numeric col)
+            # 若非数值列中超过半数元素可成功转为数字，则说明该列是混入了脏字符串的数值列
             coerced = pd.to_numeric(out[col], errors="coerce")
             non_null_orig = out[col].notna().sum()
             if non_null_orig > 0 and coerced.notna().sum() / non_null_orig >= 0.5:
@@ -205,7 +211,7 @@ def clean_unsw_infra(
     report.inf_cells = inf_total
     report.nan_cells_after_inf = int(out.isna().sum().sum())
 
-    # Count rows that have NaN or negative values in non-negative physical columns
+    # 统计包含 NaN 或在非负物理量列中出现负值的受损行总数
     non_neg_cols = [
         c for c in ("dur", "spkts", "dpkts", "sbytes", "dbytes", "sload", "dload", "smean", "dmean")
         if c in out.columns and pd.api.types.is_numeric_dtype(out[c])
@@ -218,13 +224,14 @@ def clean_unsw_infra(
     return out, report
 
 
-# ---------------- CICIDS cross-version infra ----------------
+# ---------------- CICIDS 跨版本基础预处理（用于 CICIDS-2017 / CICIDS-2018 真实 CSV 演示） ----------------
 
 def _cic_canonical_key(col: str) -> str:
-    """Deterministic regex canonicalization for CICIDS-2017 / CICIDS-2018 column headers."""
+    """对 CICIDS-2017 / CICIDS-2018 的列名执行确定性正则标准化，消除缩写、斜杠与词序差异。"""
     s = str(col).strip().lower()
     s = re.sub(r"[/\-]+", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
+    # 常见英文全称与缩写词替换表
     replacements = [
         (r"\bdestination\b", "dst"),
         (r"\bsource\b", "src"),
@@ -282,7 +289,7 @@ def _cic_canonical_key(col: str) -> str:
     for pat, repl in replacements:
         s = re.sub(pat, repl, s)
     s = re.sub(r"\s+", "_", s).strip("_")
-    # Post-normalize common word-order inversions between CIC17 and CIC18
+    # 修正 CICIDS-2017 与 CICIDS-2018 之间常见的词序颠倒问题（如 tot_len_fwd_pkts -> totlen_fwd_pkts）
     order_fixes = {
         "tot_len_fwd_pkts": "totlen_fwd_pkts",
         "tot_len_bwd_pkts": "totlen_bwd_pkts",
@@ -315,12 +322,12 @@ def _cic_canonical_key(col: str) -> str:
 
 
 def clean_cic_csv_infra(df: pd.DataFrame) -> Tuple[pd.DataFrame, InfraReport]:
-    """Shared infrastructure cleaning for CICIDS-2017 / CICIDS-2018 CSV tables."""
+    """对 CICIDS-2017 / CICIDS-2018 CSV 数据表执行共享基础预处理（去重表头、列名对齐、Inf 转 NaN）。"""
     report = InfraReport(rows_in=len(df))
     out = df.copy()
     out.columns = [str(c).strip() for c in out.columns]
 
-    # Detect repeated header rows (such as CIC18 row 413)
+    # 检测并剔除混入数据中的重复表头行（如 CICIDS-2018 常见的第 413 行表头重复问题）
     if len(out) > 0:
         first_c = out.columns[0]
         last_c = out.columns[-1]
@@ -334,7 +341,7 @@ def clean_cic_csv_infra(df: pd.DataFrame) -> Tuple[pd.DataFrame, InfraReport]:
             report.bad_header_indices = [int(i) for i in bad_idx]
             out = out.loc[~is_bad_hdr].reset_index(drop=True)
 
-    # Canonicalize column names deterministically via regex
+    # 通过正则映射统一 CIC17 / CIC18 列名；若出现重名列则自动追加 _1, _2 后缀避免覆盖
     new_cols: List[str] = []
     seen: Dict[str, int] = {}
     for col in out.columns:
@@ -349,7 +356,7 @@ def clean_cic_csv_infra(df: pd.DataFrame) -> Tuple[pd.DataFrame, InfraReport]:
         new_cols.append(key)
     out.columns = new_cols
 
-    # Coerce numeric columns and detect Inf / NaN
+    # 将非标识类特征列强制转为数值型，并把 +/-Inf 替换为 NaN
     non_num = {"label", "timestamp", "src_ip", "dst_ip", "flow_id"}
     report.nan_cells_before = int(out.isna().sum().sum())
     inf_total = 0

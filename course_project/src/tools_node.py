@@ -1,9 +1,9 @@
-"""Node-side isolated diagnostic tools (Python data plane).
+"""节点侧隔离诊断工具（对应架构图模块 B：Python 沙箱 / 数据平面）。
 
-HARD ISOLATION RULE #1:
-- Each NodeSandbox encapsulates ONLY its own local DataFrame (`_df`).
-- Every tool returns strictly whitelisted aggregate statistics (quantiles, counts, MI, residual rates).
-- NO row-level data or sample indices may cross the node boundary.
+硬隔离规则 #1：
+- 每个 NodeSandbox 实例只封装并绑定属于自己的本地数据表（`self._df`）；
+- 所有工具仅返回严格受白名单限制的聚合统计摘要（如分位数、类别计数、互信息、残差违约率等）；
+- 严禁任何行级原始数据或样本行号索引越过节点边界传给控制面。
 """
 
 from __future__ import annotations
@@ -24,11 +24,13 @@ from .infra import (
     UNSW_CATEGORICAL_COLS,
 )
 
+# 物理上绝不可能为负数的流量特征列（用于检测 -999 等哨兵脏值）
 NON_NEGATIVE_PHYSICAL_COLS = (
     "dur", "spkts", "dpkts", "sbytes", "dbytes",
     "rate", "sload", "dload", "smean", "dmean",
 )
 
+# 分位数诊断重点关注的核心特征列
 KEY_QUANTILE_COLS = (
     "dur", "spkts", "dpkts", "sbytes", "dbytes",
     "rate", "sload", "dload", "smean", "dmean",
@@ -37,7 +39,8 @@ KEY_QUANTILE_COLS = (
     "ct_src_dport_ltm", "ct_dst_sport_ltm",
 )
 
-# Allowed top-level keys in any summary payload crossing node boundary
+# 节点边界摘要白名单：任何跨出 NodeSandbox 的 JSON 返回值，顶层键必须全部在此集合内
+# 节点边界摘要白名单：任何跨出 NodeSandbox 的 JSON 返回值，顶层键必须全部在此集合内
 SUMMARY_WHITELIST_KEYS: Set[str] = {
     "tool", "node_id", "n_rows", "n_cols", "columns", "dtypes",
     "missing_rate_nonzero", "unmapped_columns", "missing_canonical",
@@ -51,14 +54,23 @@ SUMMARY_WHITELIST_KEYS: Set[str] = {
     "total_corrupted_rows", "corrupted_row_rate", "offending_columns",
     "status", "note",
 }
+# 上述白名单指标按 6 个体检维度划分（讲的时候按这 6 类扯即可）：
+# 1. 基础元信息：tool, node_id, n_rows, n_cols, status, note（哪个节点、跑了啥工具、总行数/列数）
+# 2. 表结构指标：columns, dtypes, missing_rate_nonzero, unmapped_columns, missing_canonical, unmapped_profiles（列名类型、缺失率、没对齐的列及画像）
+# 3. 分布与物理守恒：label_filter, n_rows_filtered, quantiles, laws（Normal 锚点分位数、4条流量物理守恒误差/违约率）
+# 4. 标签分布指标：class_counts, class_fractions, binary_attack_rate（各类攻击数量、占比、整体攻击率）
+# 5. 特征相关性（抓作弊列）：label_entropy_nats, mi_scores, mi_normalized, top_mi_features（标签熵、特征-标签归一化互信息、Top特征）
+# 6. 标签噪声与行健康：
+#    - 自信学习噪声：exempt_classes, excluded_cols, n_evaluated, suspected_noise_count/rate, high_conf_conflict_count/rate, mean_self_confidence, cv_macro_f1, per_class_suspected_rate
+#    - 脏行健康度：bad_header_rows_removed, inf_cells_replaced, rows_with_nan, rows_with_negative_physical, total_corrupted_rows, corrupted_row_rate, offending_columns
 
 
 class IsolationViolationError(RuntimeError):
-    """Raised if a tool attempts to emit forbidden/row-level payload across node boundary."""
+    """当节点工具试图越界输出非白名单字段或行级数据时抛出的隔离违规异常。"""
 
 
 def assert_summary_safe(payload: Dict[str, Any], max_list_len: int = 80) -> None:
-    """Recursively validate that a payload contains only whitelisted summary stats, no row data."""
+    """递归校验工具返回值，确保仅包含白名单内的统计摘要，绝对不含任何行级数据。"""
     if not isinstance(payload, dict):
         raise IsolationViolationError(f"Summary payload must be dict, got {type(payload)}")
 
@@ -67,14 +79,17 @@ def assert_summary_safe(payload: Dict[str, Any], max_list_len: int = 80) -> None
         raise IsolationViolationError(f"Non-whitelisted top-level summary keys: {sorted(unknown_top)}")
 
     def _walk(obj: Any, path: str) -> None:
+        # 1. 严禁直接返回 DataFrame / Series / ndarray 等原始表格或数组对象
         if isinstance(obj, (pd.DataFrame, pd.Series, np.ndarray)):
             raise IsolationViolationError(f"Raw tabular/array object forbidden at {path}")
         if isinstance(obj, dict):
             for k, v in obj.items():
+                # 2. 严禁包含行号、样本 ID、原始行记录等隐私字段名
                 if any(tok in str(k).lower() for tok in ("row_indices", "sample_ids", "raw_rows", "records")):
                     raise IsolationViolationError(f"Forbidden key '{k}' at {path}")
                 _walk(v, f"{path}.{k}")
         elif isinstance(obj, (list, tuple)):
+            # 3. 限制列表最大长度，防止通过超长列表变相泄露行级数据
             if len(obj) > max_list_len:
                 raise IsolationViolationError(
                     f"List length {len(obj)} exceeds summary limit {max_list_len} at {path}"
@@ -96,6 +111,7 @@ def _safe_float(v: Any, ndigits: int = 6) -> Optional[float]:
 
 
 def _compute_col_quantiles(series: pd.Series) -> Dict[str, Optional[float]]:
+    """计算单列数值特征的分位数画像（p10/p25/p50/p75/p90、正值中位数 p50_pos 与零值占比）。"""
     s = pd.to_numeric(series, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
     if len(s) == 0:
         return {"p10": None, "p25": None, "p50": None, "p75": None, "p90": None, "p50_pos": None, "zero_frac": None}
@@ -113,16 +129,17 @@ def _compute_col_quantiles(series: pd.Series) -> Dict[str, Optional[float]]:
 
 
 class NodeSandbox:
-    """Strict per-node sandbox binding all diagnostic tools to ONE local DataFrame."""
+    """严格的单节点隔离沙箱：将所有只读诊断工具绑定到唯一一份本地数据表上。"""
 
+    # 允许外部（节点智能体或协调器）调用的工具白名单
     ALLOWED_TOOLS = (
-        "schema_profile",
-        "quantile_profile",
-        "conservation_check",
-        "label_histogram",
-        "feature_label_mi",
-        "confident_learning",
-        "row_health",
+        "schema_profile",       # 列名与缺失率体检
+        "quantile_profile",     # 数值列分位数画像（默认 Normal 锚点）
+        "conservation_check",   # 物理流量守恒定律检验
+        "label_histogram",      # 标签类别分布直方图
+        "feature_label_mi",     # 特征-标签归一化互信息计算
+        "confident_learning",   # 本地 3 折自信学习噪声率审计
+        "row_health",           # 行级 NaN / 负值健康度统计
     )
 
     def __init__(
@@ -133,12 +150,13 @@ class NodeSandbox:
         canonical_cols: Sequence[str] = UNSW_CANONICAL_COLS,
     ) -> None:
         self.node_id = node_id
-        self._df = df.copy()  # private; never returned directly
-        self._infra_report = infra_report
-        self._canonical_cols = list(canonical_cols)
-        self._last_cl_flagged_indices: List[int] = []  # kept strictly local!
+        self._df = df.copy()                        # 私有本地数据表，绝不直接对外返回
+        self._infra_report = infra_report           # 绑定预处理阶段生成的报告
+        self._canonical_cols = list(canonical_cols) # 期望的标准列名列表
+        self._last_cl_flagged_indices: List[int] = []  # 疑似错标行号索引严格留在节点本地！
 
     def call_tool(self, tool_name: str, **kwargs: Any) -> Dict[str, Any]:
+        """统一工具调用入口：校验工具名是否在白名单内，执行后强制通过安全隔离检查。"""
         if tool_name not in self.ALLOWED_TOOLS:
             raise ValueError(f"Unknown or disallowed node tool: {tool_name}")
         fn = getattr(self, tool_name)
@@ -147,6 +165,7 @@ class NodeSandbox:
         return result
 
     def schema_profile(self) -> Dict[str, Any]:
+        """工具 1 - Schema 体检：返回列名、数据类型、缺失率、未映射列及缺失的标准列。"""
         df = self._df
         cols = list(df.columns)
         dtypes = {c: str(df[c].dtype) for c in cols}
@@ -159,8 +178,7 @@ class NodeSandbox:
         unmapped = [c for c in cols if c not in canon_set]
         missing_canon = [c for c in self._canonical_cols if c not in cols]
 
-        # Compute Benign-anchor summary stats for unmapped columns so Coordinator can compare
-        # against missing canonical columns on healthy nodes
+        # 为未映射列计算 Normal（正常流量）锚点分位数画像，供协调器与健康节点的缺失标准列作对比
         normal_df = df[df["attack_cat"].astype(str) == "Normal"] if "attack_cat" in df.columns else df
         unmapped_profiles: Dict[str, Any] = {}
         for c in unmapped:
@@ -186,7 +204,9 @@ class NodeSandbox:
         cols: Optional[Sequence[str]] = None,
         label_filter: str = "Normal",
     ) -> Dict[str, Any]:
+        """工具 2 - 分位数画像：默认仅统计 Normal（正常流量锚点）样本的分位数，消除 Non-IID 攻击分布偏移干扰。"""
         df = self._df
+        # 若指定了 label_filter（如 "Normal"），只对该类别子集计算分位数；"ALL" 则统计全表
         if label_filter and label_filter.upper() != "ALL" and "attack_cat" in df.columns:
             sub = df[df["attack_cat"].astype(str) == label_filter]
         else:
@@ -194,7 +214,7 @@ class NodeSandbox:
 
         if cols is None:
             target_cols = [c for c in KEY_QUANTILE_COLS if c in sub.columns]
-            # Also include any unmapped numeric columns
+            # 同时把未映射到标准 Schema 的数值列（如语义别名列、快捷列）也纳入统计范围
             canon_set = set(self._canonical_cols)
             for c in sub.columns:
                 if c not in canon_set and c not in target_cols and pd.api.types.is_numeric_dtype(sub[c]):
@@ -217,14 +237,15 @@ class NodeSandbox:
         return out
 
     def conservation_check(self) -> Dict[str, Any]:
-        """Verify physical flow conservation laws on positive finite rows.
+        """工具 3 - 物理流量守恒定律检验：在正值有效行上验证网络流量的物理恒等式。
 
-        Primary laws (5% tol):
-          1. sbytes ≈ spkts * smean
-          2. dbytes ≈ dpkts * dmean
-        Auxiliary order-of-magnitude laws (50% tol, due to UNSW dur rounding):
-          3. sload ≈ sbytes * 8 / dur
-          4. dload ≈ dbytes * 8 / dur
+        核心守恒定律（允许 5% 误差）：
+          1. sbytes ≈ spkts * smean（源字节数 ≈ 源包数 × 源平均包长）
+          2. dbytes ≈ dpkts * dmean（目的字节数 ≈ 目的包数 × 目的平均包长）
+        辅助量级定律（允许 50% 误差，因 UNSW 的 dur 存在舍入误差）：
+          3. sload ≈ sbytes * 8 / dur（源比特速率 ≈ 源字节 × 8 / 持续时间）
+          4. dload ≈ dbytes * 8 / dur（目的比特速率 ≈ 目的字节 × 8 / 持续时间）
+        注：若某个节点出现单位漂移（如 sbytes 放大 1000 倍），上述比例会发生显著偏离，从而无需跨节点即可定位故障！
         """
         df = self._df
         laws: Dict[str, Any] = {}
@@ -308,6 +329,7 @@ class NodeSandbox:
         return out
 
     def label_histogram(self) -> Dict[str, Any]:
+        """工具 4 - 标签分布直方图：统计各攻击类别的样本数、占比及整体攻击率。"""
         df = self._df
         vc = df["attack_cat"].astype(str).value_counts()
         total = max(1, len(df))
@@ -330,7 +352,7 @@ class NodeSandbox:
         cols: Optional[Sequence[str]] = None,
         sample_size: int = 8000,
     ) -> Dict[str, Any]:
-        """Compute mutual information between each numeric feature and `attack_cat`."""
+        """工具 5 - 特征与标签互信息计算：评估每个数值特征与 `attack_cat` 的相关性（用于发现伪快捷泄漏列）。"""
         df = self._df
         drop_cols = {"attack_cat", "label"} | (UNSW_CATEGORICAL_COLS - {"attack_cat"})
         if cols is None:
@@ -350,7 +372,7 @@ class NodeSandbox:
 
         y_cat = pd.Categorical(sub["attack_cat"].astype(str))
         y_codes = y_cat.codes
-        # Label entropy H(Y) in nats for scale-free normalized MI
+        # 计算标签熵 H(Y)（单位 nats），用于后续对互信息做归一化（MI / H(Y)），消除类别不平衡带来的尺度差异
         probs = np.bincount(y_codes) / max(1, len(y_codes))
         probs = probs[probs > 0]
         h_y = float(-np.sum(probs * np.log(probs)))
@@ -387,7 +409,7 @@ class NodeSandbox:
         exempt_classes: Optional[Sequence[str]] = None,
         exclude_cols: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
-        """Run local 3-fold CV Confident Learning. Flagged row indices stay strictly local!"""
+        """工具 6 - 本地 3 折交叉验证自信学习（Confident Learning）：审计标签噪声率；被标记的行号索引严格留在节点本地！"""
         df = self._df
         exempt_set = set(exempt_classes or [])
         excl_set = set(exclude_cols or []) | {"attack_cat", "label"}
@@ -397,7 +419,7 @@ class NodeSandbox:
             exempt_classes=exempt_set,
             exclude_cols=excl_set,
         )
-        # Keep row indices strictly private on the node!
+        # 严格保密：疑似错标样本的行号索引仅保存在节点沙箱内部，绝不向上返回
         self._last_cl_flagged_indices = flagged_idx
 
         out = {
@@ -418,6 +440,7 @@ class NodeSandbox:
         return out
 
     def row_health(self) -> Dict[str, Any]:
+        """工具 7 - 行级健康度统计：汇总缺失值行数、非负物理列出现负值的行数及损坏行总比例。"""
         df = self._df
         nan_mask = df.isna().any(axis=1)
         neg_mask = pd.Series(False, index=df.index)
@@ -460,10 +483,11 @@ def run_local_confident_learning(
     n_splits: int = 3,
     random_state: int = 42,
 ) -> tuple[List[int], Dict[str, Any]]:
-    """Deterministic local Confident Learning engine (shared by NodeSandbox and Executor).
+    """确定性的本地自信学习（Confident Learning）引擎（由节点沙箱和治理执行器共同调用）。
 
-    Returns (flagged_positional_indices, summary_stats_dict).
+    返回：(被标记为疑似错标的位置索引列表, 聚合统计摘要字典)。
     """
+    # 1. 特征编码：类别特征用 OrdinalEncoder（未知值设为 -1），数值特征将 Inf 转为 NaN
     feat_cols = [c for c in df.columns if c not in exclude_cols]
     X = df[feat_cols].copy()
     cat_cols = [c for c in ("proto", "service", "state") if c in feat_cols]
@@ -484,7 +508,7 @@ def run_local_confident_learning(
     n_classes = len(classes)
     n_rows = len(df)
 
-    # Filter classes with fewer than n_splits samples from stratification issues
+    # 若总样本过少、类别不足 2 类或最小类别样本不足 2 个（无法分层交叉验证），直接返回空结果
     counts = np.bincount(y_int, minlength=n_classes)
     if n_rows < 30 or n_classes < 2 or int(counts.min()) < 2:
         return [], {
@@ -498,6 +522,7 @@ def run_local_confident_learning(
             "per_class_suspected_rate": {},
         }
 
+    # 2. 分层 K 折交叉验证训练 HistGB，收集每个样本的折外（Out-of-Fold）预测概率矩阵
     eff_splits = min(n_splits, int(counts.min()))
     skf = StratifiedKFold(n_splits=eff_splits, shuffle=True, random_state=random_state)
     oof_probs = np.zeros((n_rows, n_classes), dtype=np.float64)
@@ -511,11 +536,11 @@ def run_local_confident_learning(
         )
         clf.fit(X_arr[tr_idx], y_int[tr_idx])
         probs = clf.predict_proba(X_arr[va_idx])
-        # Align probability columns with global `classes`
+        # 将折内局部类别概率对齐到全局类别索引
         for local_j, cls_code in enumerate(clf.classes_):
             oof_probs[va_idx, int(cls_code)] = probs[:, local_j]
 
-    # Per-class CL self-confidence thresholds t_j
+    # 3. 计算每个类别的自信度阈值 t_j（该类样本在自身观测标签上的平均预测概率）
     thresholds = np.zeros(n_classes, dtype=np.float64)
     for j in range(n_classes):
         mask_j = y_int == j
@@ -525,21 +550,21 @@ def run_local_confident_learning(
     pred_cls = np.argmax(oof_probs, axis=1)
     pred_prob = oof_probs[np.arange(n_rows), pred_cls]
 
-    # Standard Confident Learning error rule (noise-calibrated via per-class thresholds t_j):
-    # predicted class != observed class AND pred_prob >= t_{pred_cls} AND obs_prob < 0.5 * t_{obs_cls}
+    # 4. 标准自信学习（Confident Learning）错标判定规则（通过各类别阈值 t_j 做噪声率自适应校准）：
+    #    模型预测类别 != 观测标签，且预测类别概率 >= t_{预测类}，同时观测标签概率 < 0.5 * t_{观测类}
     is_cl_error = (
         (pred_cls != y_int)
         & (pred_prob >= thresholds[pred_cls])
         & (obs_prob < 0.5 * thresholds[y_int])
     )
-    # Threshold-calibrated high-confidence conflict indicator (remains valid even at high noise rates)
+    # 更严格的高置信度冲突指标（即使在高噪声率下也能稳定区分真噪声与正常 Non-IID）
     is_high_conf_conflict = (
         (pred_cls != y_int)
         & (pred_prob >= thresholds[pred_cls])
         & (obs_prob < 0.25 * thresholds[y_int])
     )
 
-    # Apply rare-class exemption
+    # 5. 应用罕见攻击类豁免：属于 exempt_classes 的样本即使被模型误判也不予标记删除
     if exempt_classes:
         not_exempt = np.array([cls not in exempt_classes for cls in y_str], dtype=bool)
         is_cl_error = is_cl_error & not_exempt

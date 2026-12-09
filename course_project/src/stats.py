@@ -7,9 +7,12 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any, Dict, List, Sequence
 
 import numpy as np
+import pandas as pd
 from scipy.stats import wilcoxon
 
 
@@ -123,3 +126,169 @@ def paired_wilcoxon_suite(
         "alternative": alternative,
         "comparisons": entries,
     }
+
+
+def canonical_action_signature(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Canonicalize non-no_op remediation actions into a sorted signature for stability comparison."""
+    sig = []
+    for a in plan.get("actions", []):
+        atype = a.get("action")
+        if atype == "no_op":
+            continue
+        item: Dict[str, Any] = {"action": atype}
+        for key in ("node", "col", "rule"):
+            if key in a:
+                item[key] = a[key]
+        if "cols" in a:
+            item["cols"] = sorted(a["cols"])
+        if "factor" in a:
+            item["factor"] = round(float(a["factor"]), 6)
+        if "mapping" in a:
+            item["mapping"] = dict(sorted(a["mapping"].items()))
+        if "exempt_classes" in a:
+            item["exempt_classes"] = sorted(a["exempt_classes"])
+        sig.append(item)
+    sig.sort(key=lambda x: json.dumps(x, sort_keys=True))
+    return sig
+
+
+def aggregate_and_run_stats(
+    eval_seeds: Sequence[int],
+    clean_seeds: Sequence[int],
+    runs_dir: Path,
+    results_dir: Path,
+    all_methods: Sequence[str],
+    prompt_hashes: Dict[str, str],
+) -> Dict[str, Any]:
+    """Aggregate cached scenario metrics into CSV summary tables and paired statistical tests."""
+    results_dir.mkdir(parents=True, exist_ok=True)
+
+    records: Dict[str, List[Dict[str, Any]]] = {m: [] for m in all_methods}
+    for s in eval_seeds:
+        for m in all_methods:
+            p = runs_dir / f"seed_{s}" / f"metrics_{m}.json"
+            if p.exists():
+                records[m].append(json.loads(p.read_text(encoding="utf-8")))
+
+    # 1. Main table + ablation table
+    main_rows = []
+    for m in all_methods:
+        recs = records[m]
+        if not recs:
+            continue
+        rf_f1 = [r["downstream"]["RF"]["macro_f1"] for r in recs]
+        rf_r4 = [r["downstream"]["RF"]["rare4_recall"] for r in recs]
+        rf_bin = [r["downstream"]["RF"]["binary_attack_f1"] for r in recs]
+        hgb_f1 = [r["downstream"]["HistGB"]["macro_f1"] for r in recs]
+        hgb_r4 = [r["downstream"]["HistGB"]["rare4_recall"] for r in recs]
+        hgb_bin = [r["downstream"]["HistGB"]["binary_attack_f1"] for r in recs]
+        r4_ret = [r["downstream"]["rare4_train_retention"] for r in recs]
+        main_rows.append(
+            {
+                "method": m,
+                "n_seeds": len(recs),
+                "RF_macro_f1_mean": round(float(np.mean(rf_f1)), 4),
+                "RF_macro_f1_sd": round(float(np.std(rf_f1, ddof=1)) if len(rf_f1) > 1 else 0.0, 4),
+                "RF_rare4_recall_mean": round(float(np.mean(rf_r4)), 4),
+                "RF_binary_f1_mean": round(float(np.mean(rf_bin)), 4),
+                "HistGB_macro_f1_mean": round(float(np.mean(hgb_f1)), 4),
+                "HistGB_macro_f1_sd": round(float(np.std(hgb_f1, ddof=1)) if len(hgb_f1) > 1 else 0.0, 4),
+                "HistGB_rare4_recall_mean": round(float(np.mean(hgb_r4)), 4),
+                "HistGB_binary_f1_mean": round(float(np.mean(hgb_bin)), 4),
+                "rare4_train_retention_mean": round(float(np.mean(r4_ret)), 4),
+            }
+        )
+    main_df = pd.DataFrame(main_rows)
+    main_df.to_csv(results_dir / "main_table.csv", index=False)
+
+    ablation_methods = ("Ours-Full", "Ours-wo-RareExempt", "Ours-wo-Anchor", "Ours-wo-Coordinator", "Static-Pipeline")
+    main_df[main_df["method"].isin(ablation_methods)].to_csv(results_dir / "ablation.csv", index=False)
+
+    # 2. Control-plane table
+    cp_rows = []
+    for m in ("Static-Pipeline", "Ours-wo-Coordinator", "Ours-wo-Anchor", "Ours-Full"):
+        recs = records[m]
+        if not recs:
+            continue
+        cps = [r["control_plane"] for r in recs]
+        clean_recs = [
+            json.loads((runs_dir / f"seed_{cs}" / f"metrics_{m}.json").read_text(encoding="utf-8"))
+            for cs in clean_seeds
+            if (runs_dir / f"seed_{cs}" / f"metrics_{m}.json").exists()
+        ]
+        clean_fpr = round(float(np.mean([r["control_plane"]["clean_false_remediation"] for r in clean_recs])), 4) if clean_recs else None
+        usages = [r.get("llm_meta", {}).get("llm_usage", {}) for r in recs if r.get("llm_meta", {}).get("llm_usage")]
+        cp_rows.append(
+            {
+                "method": m,
+                "n_eval": len(recs),
+                "unit_drift_P": round(float(np.mean([c["unit_drift_precision"] for c in cps])), 4),
+                "unit_drift_R": round(float(np.mean([c["unit_drift_recall"] for c in cps])), 4),
+                "unit_factor_acc": round(float(np.mean([c["unit_drift_factor_acc"] for c in cps])), 4),
+                "shortcut_exact_acc": round(float(np.mean([c["shortcut_exact"] for c in cps])), 4),
+                "residual_alias_acc": round(float(np.mean([c["residual_alias_acc"] for c in cps])), 4),
+                "noise_node_recall": round(float(np.mean([c["noise_node_detected"] for c in cps])), 4),
+                "noise_node_fp_sum": int(sum(c["noise_node_fp"] for c in cps)),
+                "noise_sample_f1": round(float(np.mean([c["noise_sample_f1"] for c in cps])), 4),
+                "dirty_rows_remediated": round(float(np.mean([c["dirty_rows_remediated"] for c in cps])), 4),
+                "node_d_false_remediation_sum": int(sum(c["node_d_false_remediation"] for c in cps)),
+                "clean_control_fpr": clean_fpr,
+                "avg_tokens": round(float(np.mean([u.get("total_tokens", 0) for u in usages])), 1) if usages else 0.0,
+                "avg_coord_rounds": round(float(np.mean([r.get("llm_meta", {}).get("coord_query_rounds", 0) for r in recs])), 2) if usages else 0.0,
+                "avg_llm_elapsed_s": round(float(np.mean([r.get("llm_meta", {}).get("llm_elapsed_s", 0.0) for r in recs])), 2) if usages else 0.0,
+            }
+        )
+    pd.DataFrame(cp_rows).to_csv(results_dir / "control_plane.csv", index=False)
+
+    # 3. Per-seed metrics table
+    per_seed_rows = [
+        {
+            "seed": s,
+            "method": m,
+            "RF_macro_f1": r["downstream"]["RF"]["macro_f1"],
+            "RF_rare4_recall": r["downstream"]["RF"]["rare4_recall"],
+            "RF_binary_f1": r["downstream"]["RF"]["binary_attack_f1"],
+            "HistGB_macro_f1": r["downstream"]["HistGB"]["macro_f1"],
+            "HistGB_rare4_recall": r["downstream"]["HistGB"]["rare4_recall"],
+            "HistGB_binary_f1": r["downstream"]["HistGB"]["binary_attack_f1"],
+            "rare4_train_retention": r["downstream"]["rare4_train_retention"],
+            "node_d_false_remediation": r["control_plane"].get("node_d_false_remediation", 0),
+        }
+        for s in eval_seeds
+        for m in all_methods
+        for r in [json.loads((runs_dir / f"seed_{s}" / f"metrics_{m}.json").read_text(encoding="utf-8"))]
+        if (runs_dir / f"seed_{s}" / f"metrics_{m}.json").exists()
+    ]
+    pd.DataFrame(per_seed_rows).to_csv(results_dir / "per_seed_metrics.csv", index=False)
+
+    # 4. Paired Wilcoxon + Holm + bootstrap 95% CI (RF & HistGB evaluated separately)
+    comparators = [
+        "Raw-Merge", "IForest-Clean", "Global-CL", "Static-Pipeline",
+        "Ours-wo-Coordinator", "Ours-wo-Anchor", "Ours-wo-RareExempt",
+    ]
+    stats_out: Dict[str, Any] = {
+        "eval_seeds": list(eval_seeds),
+        "clean_seeds": list(clean_seeds),
+        "prompt_hashes": prompt_hashes,
+        "primary_endpoint": "unsw_test_10class_macro_f1",
+        "classifiers": {},
+    }
+    full_recs = sorted(records["Ours-Full"], key=lambda x: x["seed"])
+    full_seed_order = [r["seed"] for r in full_recs]
+    if len(full_recs) >= 3:
+        for clf in ("RF", "HistGB"):
+            full_f1 = [r["downstream"][clf]["macro_f1"] for r in full_recs]
+            full_r4 = [r["downstream"][clf]["rare4_recall"] for r in full_recs]
+            comp_f1, comp_r4 = {}, {}
+            for cm in comparators:
+                cm_map = {r["seed"]: r for r in records[cm]}
+                if all(s in cm_map for s in full_seed_order):
+                    comp_f1[cm] = [cm_map[s]["downstream"][clf]["macro_f1"] for s in full_seed_order]
+                    comp_r4[cm] = [cm_map[s]["downstream"][clf]["rare4_recall"] for s in full_seed_order]
+            stats_out["classifiers"][clf] = {
+                "macro_f1": paired_wilcoxon_suite(full_f1, comp_f1, alternative="greater"),
+                "rare4_recall": paired_wilcoxon_suite(full_r4, comp_r4, alternative="greater"),
+            }
+
+    (results_dir / "stats.json").write_text(json.dumps(stats_out, ensure_ascii=False, indent=2), encoding="utf-8")
+    return stats_out

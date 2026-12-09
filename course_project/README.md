@@ -65,26 +65,32 @@ course_project/
 │   ├── node_agent.md
 │   ├── coordinator_agent.md
 │   └── FROZEN_MANIFEST.json
-├── src/                       # 核心源码
+├── src/                       # 核心系统与实验源码（纯科研逻辑，无汇报脚本混杂）
 │   ├── infra.py               # 共享基础设施层（坏表头/Inf 清理、正则对齐）
 │   ├── tools_node.py          # Node 侧隔离沙箱工具（Benign 锚点、物理守恒、MI、CL）
 │   ├── tools_coord.py         # Coordinator 侧跨节点摘要对比工具
 │   ├── llm_client.py          # OpenAI Chat Completions 兼容客户端（脱敏与无接触读 Key）
-│   ├── agents.py              # Node Agent & Coordinator Agent 协商循环
+│   ├── agent_runtime.py       # 公共 Tool Schema 注册表与统一 LLM 工具/JSON 重试循环
+│   ├── agents.py              # Node Agent & Coordinator Agent 极简高层编排
 │   ├── executor.py            # 白名单确定性执行器（含 Rare-4 豁免）
 │   ├── scenario_gen.py        # 随机化多节点故障生成器（开发/评测种子隔离）
 │   ├── baselines.py           # Raw-Merge / IForest / Global-CL / Static-Pipeline / Oracle
 │   ├── evaluate.py            # 下游 RF / HistGB 评测与控制面指标计算
-│   ├── stats.py               # Wilcoxon + Holm 校正 + 10k Bootstrap 95% CI
+│   ├── stats.py               # 结果表汇总、Wilcoxon + Holm 校正 + 10k Bootstrap 95% CI
 │   ├── run_experiments.py     # P4–P6 自动化实验调度入口
 │   ├── cicids_demo.py         # CICIDS-2017/2018 跨数据集泛化验证脚本
-│   └── make_figures.py        # 5 张 220 DPI 论文级图表生成脚本
+│   └── run_midterm_supplements.py # 离线核对、隐私审计与轻量补充实验（C1–C10）
+├── presentation/              # 汇报图表与 PPT 构建脚本（与核心代码完全分离）
+│   ├── make_figures.py        # 报告主实验 5 张 220 DPI 图表生成脚本
+│   ├── make_midterm_figures.py # 期中开题汇报 7 张浅色 UI 图表生成脚本
+│   └── build_midterm_ppt.py   # 22 页期中开题汇报 PPT 自动生成脚本
 ├── tests/                     # 9 项自动化单元测试（隔离 / 执行器 / 防泄漏）
-├── results/                   # 汇总表与统计 JSON（main_table.csv, control_plane.csv, stats.json 等）
-├── figures/                   # 5 张高清可视化图表（fig1–fig5.png）
-├── report/                    # 完整课程报告、高光实录、PPT 框架、Q&A 备忘与精简指南
+├── results/                   # 汇总表与统计 JSON（main_table.csv, control_plane.csv, midterm_supplements.json 等）
+├── figures/                   # 12 张现役高清可视化图表（fig1–fig5 & fig_m0–fig_m6）
+├── report/                    # 唯一主 PPT（网络安全实训开题汇报_整改版.pptx）与核心技术报告
 ├── runs/                      # 各场景 ground_truth、plan 与指标落盘
-└── transcripts/               # 脱敏后的完整 LLM 工具调用与协商 JSONL 实录
+├── transcripts/               # 脱敏后的完整 LLM 工具调用与协商 JSONL 实录
+└── _archive/                  # 旧版 PPT、废弃图与历史草稿备份（不参与构建）
 ```
 
 ---
@@ -108,8 +114,12 @@ python -m pytest -v course_project/tests/
 # 基于已落盘 runs/ 重新汇总结果与统计检验（不消耗 LLM Token）
 python -u -m course_project.src.run_experiments --stage p6_aggregate --seeds 100-109 --clean-seeds 200-202
 
-# 重新生成 figures/ 下全部 5 张 220 DPI 图表
-python -m course_project.src.make_figures
+# 重新生成报告与开题 PPT 全套 220 DPI 图表
+python -m course_project.presentation.make_figures
+python -m course_project.presentation.make_midterm_figures
+
+# 重新构建 22 页期中开题汇报 PPT（网络安全实训开题汇报_整改版.pptx）
+python -m course_project.presentation.build_midterm_ppt
 
 # 校验提示词 SHA256 是否与 FROZEN_MANIFEST.json 一致
 Get-FileHash course_project/prompts/node_agent.md, course_project/prompts/coordinator_agent.md -Algorithm SHA256
@@ -149,8 +159,7 @@ python -u -m course_project.src.cicids_demo
 
 ## 六、报告与答辩材料导航
 
-- **完整课程技术报告**：[`report/report.md`](report/report.md)（含五路线对比表、Phase 4/5 负结果一页、三大诚实消融剖析与复现附录）
+- **期中开题汇报 PPT（22 页完整版）**：[`report/网络安全实训开题汇报_整改版.pptx`](report/网络安全实训开题汇报_整改版.pptx)
+- **完整课程技术报告**：[`report/report.md`](report/report.md)（含五路线对比表、负结果一页、三大诚实消融剖析与复现附录）
 - **真实协商高光实录**：[`report/highlights_transcript.md`](report/highlights_transcript.md)（含 `seed 102` 猎杀局部捷径与 CICIDS `slice_8` 放行实录）
-- **答辩 PPT 框架**：[`report/ppt_outline.md`](report/ppt_outline.md)（13 页标准版 & 5 分钟精简版指引）
-- **常见追问 Q&A**：[`report/qa_memo.md`](report/qa_memo.md)（7 个高频尖锐问题标准应答）
-- **精简与交稿检查指南**：[`report/guide.md`](report/guide.md)
+- **常见追问 Q&A**：[`report/qa_memo.md`](report/qa_memo.md)（高频尖锐问题标准应答）

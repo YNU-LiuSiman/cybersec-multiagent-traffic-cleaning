@@ -1,4 +1,4 @@
-"""Downstream IDS evaluation (RF & HistGB on official unsw_test) and control-plane scoring."""
+"""下游入侵检测模型训练评测（RF 与 HistGB）及控制面修复正确性审计模块（对应架构图模块 F）。"""
 
 from __future__ import annotations
 
@@ -21,11 +21,11 @@ def _prepare_train_test_matrices(
     test_df: pd.DataFrame,
     for_rf: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[str]]:
-    """Align feature columns between merged training data and official test set."""
+    """对齐治理后训练表与官方独立测试集的特征列，并完成类别编码与缺失值处理。"""
+    # 1. 对齐训练集与独立测试集特征列（若训练集残留未映射别名列，测试集对应列填 NaN 表示推理期特征缺失）
     drop_cols = {"attack_cat", "label"}
     train_feat_cols = [c for c in train_df.columns if c not in drop_cols]
-    # Keep features present in train; if an unmapped alias exists only in train,
-    # fill it with NaN in test (representing unseen/misaligned column at inference time).
+    # 剔除测试集里没有的特征时保持 train_feat_cols；若存在未对齐的别名列，测试集对应列会保留为全 NaN
     feat_cols = sorted(train_feat_cols)
 
     X_tr = train_df[feat_cols].copy()
@@ -39,6 +39,7 @@ def _prepare_train_test_matrices(
     cat_cols = [c for c in CAT_FEATURE_COLS if c in feat_cols]
     num_cols = [c for c in feat_cols if c not in cat_cols]
 
+    # 2. 编码类别特征（proto/service/state）；若目标分类器为 RF，额外用训练集中位数填充数值缺失值
     if cat_cols:
         for c in cat_cols:
             X_tr[c] = X_tr[c].astype(str).fillna("__MISSING__")
@@ -70,8 +71,8 @@ def evaluate_merged_training(
     clf_seed: int = 42,
     classifiers: Sequence[str] = ("RF", "HistGB"),
 ) -> Dict[str, Any]:
-    """Train RF and HistGB on merged `train_df` and evaluate on untouched official `unsw_test`."""
-    # Filter any rows with missing/invalid attack_cat
+    """使用治理后合并训练表训练 RF 与 HistGB 分类器，并在 untouched 官方测试集上评估分类表现。"""
+    # 1. 过滤无效标签行，并统计 4 个高价值罕见攻击类（Rare-4）的训练集保留率
     valid_mask = train_df["attack_cat"].astype(str).isin(ALL_UNSW_CLASSES)
     train_clean = train_df.loc[valid_mask].reset_index(drop=True)
 
@@ -86,6 +87,7 @@ def evaluate_merged_training(
 
     labels_list = list(ALL_UNSW_CLASSES)
 
+    # 2. 分别使用随机森林（RF）与直方图梯度提升树（HistGB）训练下游入侵检测模型并评测
     for clf_name in classifiers:
         for_rf = clf_name == "RF"
         X_tr, y_tr, X_te, y_te, feat_cols = _prepare_train_test_matrices(
@@ -141,13 +143,12 @@ def evaluate_control_plane(
     ground_truth: Dict[str, Any],
     exec_audit: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Compute control-plane precision/recall/accuracy metrics against hidden ground truth."""
+    """对照隐藏真值（ground_truth）与执行器审计日志，计算控制面治理动作的精确率、召回率与误伤率。"""
     actions = plan.get("actions", [])
     clean_control = bool(ground_truth.get("clean_control", False))
     node_d = ground_truth["hard_negative_node"]
 
-    # 1. Node D false remediation count (any destructive/transform action on Node D:
-    #    rescale, quarantine_node, local_cl_clean, drop_rows on Node D)
+    # 1. 统计对健康 Non-IID 节点（Node D）的误修复次数（任何修改/清洗/隔离动作均计为误伤）
     node_d_bad_actions = [
         a for a in actions
         if a.get("node") == node_d
@@ -155,7 +156,7 @@ def evaluate_control_plane(
     ]
     node_d_false_remediation = len(node_d_bad_actions)
 
-    # Clean control false remediation: any non-no_op action
+    # 清洁对照模式下的误修复统计：只要下发了任何非 no_op 的治理动作即算误修复
     non_noop_actions = [a for a in actions if a.get("action") != "no_op"]
     if clean_control:
         return {
@@ -165,7 +166,7 @@ def evaluate_control_plane(
             "node_d_false_remediation": node_d_false_remediation,
         }
 
-    # 2. Unit drift detection P/R + factor recovery accuracy
+    # 2. 审计单位漂移检测的精确率/召回率，以及恢复因子的准确度（相对误差 <= 15% 算命中）
     gt_ud = ground_truth["unit_drift"]
     gt_ud_pairs = {(gt_ud["node"], c) for c in gt_ud["cols"]}
     pred_ud_pairs = set()
@@ -187,14 +188,14 @@ def evaluate_control_plane(
     ud_rec = float(ud_tp / len(gt_ud_pairs)) if gt_ud_pairs else 1.0
     ud_factor_acc = float(pred_factor_matches / len(gt_ud_pairs)) if gt_ud_pairs else 1.0
 
-    # 3. Shortcut column detection accuracy
+    # 3. 审计伪快捷（Shortcut）泄漏列的删除准确度
     gt_sc = ground_truth["shortcut_col"]
     dropped_cols = {a.get("col") for a in actions if a.get("action") == "drop_column" and a.get("col")}
     shortcut_tp = int(gt_sc in dropped_cols)
     shortcut_fp = len(dropped_cols - {gt_sc})
     shortcut_exact = int(dropped_cols == {gt_sc})
 
-    # 4. Residual alias mapping accuracy
+    # 4. 审计残余语义别名的重命名准确率
     gt_alias = ground_truth["residual_aliases"]["alias_to_canonical"]
     gt_alias_node = ground_truth["residual_aliases"]["node"]
     pred_alias_map: Dict[str, str] = {}
@@ -205,7 +206,7 @@ def evaluate_control_plane(
     alias_correct = sum(1 for k, v in gt_alias.items() if pred_alias_map.get(k) == v)
     alias_acc = float(alias_correct / len(gt_alias)) if gt_alias else 1.0
 
-    # 5. Label noise node targeting & sample-level noise detection F1 (on Node C)
+    # 5. 审计标签噪声节点定位及样本级去噪的精确率 / 召回率 / F1（依赖执行器记录的原始行号）
     gt_ln = ground_truth["label_noise"]
     gt_ln_node = gt_ln["node"]
     cl_nodes = [a.get("node") for a in actions if a.get("action") == "local_cl_clean"]
@@ -223,13 +224,13 @@ def evaluate_control_plane(
         noise_rec = float(tp / len(true_noisy)) if true_noisy else 0.0
         noise_f1 = float(2 * noise_prec * noise_rec / (noise_prec + noise_rec)) if (noise_prec + noise_rec) > 0 else 0.0
 
-    # 6. Dirty rows drop check on Node B
+    # 6. 审计 Node B 节点上的脏行（NaN / 负值）是否被下发 drop_rows 清理
     gt_dirty_node = ground_truth["dirty_rows"]["node"]
     dirty_dropped = int(
         any(a.get("action") == "drop_rows" and a.get("node") == gt_dirty_node for a in actions)
     )
 
-    # 7. Quarantine check (no node should be quarantined since all faults are remediable!)
+    # 7. 审计整节点隔离动作（本实验所有故障均可修复，理想情况下不应隔离任何节点）
     quarantined_nodes = [a.get("node") for a in actions if a.get("action") == "quarantine_node"]
 
     return {

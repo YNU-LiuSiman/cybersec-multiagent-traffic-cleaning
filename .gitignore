@@ -5,14 +5,17 @@ apikey使用说明必读.txt
 .env.*
 *.key
 
-# === 2. 超过 GitHub 100MB 限制或本项目未用到的原始数据 ===
+# === 2. 超过 GitHub 100MB 限制或本项目未用到的原始数据与外部模板 ===
 data/cic2017_tuesday_withIP.csv
 data/KDDTrain+.txt
 data/KDDTest+.txt
+组会文献汇报PPT-蓝色版.pptx
 
 # === 3. 历史探索与临时文件（只推干净的 course_project/ + 核心 data/）===
 legacy/
 v2_research/
+docs/
+course_project/_archive/
 .swarm_plan.md
 *.md
 !course_project/**/*.md

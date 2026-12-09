@@ -1,9 +1,8 @@
-"""Deterministic Remediation Plan Executor (Python data plane).
+"""确定性治理方案执行器（对应架构图模块 E：数据平面本地修复与审计）。
 
-HARD ISOLATION RULE #2:
-- LLMs NEVER mutate DataFrames directly. They emit a structured JSON Remediation Plan.
-- All data transformations are validated against a strict action whitelist, executed
-  deterministically in canonical order, and fully audited.
+硬隔离规则 #2：
+- 大模型智能体绝不直接修改任何 DataFrame，只能输出结构化的 JSON 治理方案（Remediation Plan）；
+- 所有数据修复操作必须先通过严格的动作白名单校验，再按固定阶段顺序在本地确定性地执行，并全程记录审计日志。
 """
 
 from __future__ import annotations
@@ -16,6 +15,7 @@ import pandas as pd
 
 from .tools_node import NON_NEGATIVE_PHYSICAL_COLS, run_local_confident_learning
 
+# 允许执行的治理动作白名单（任何不在白名单内的动作都会被 validate_plan 直接拦截）
 ALLOWED_ACTIONS: Set[str] = {
     "rename_columns",
     "drop_rows",
@@ -26,12 +26,15 @@ ALLOWED_ACTIONS: Set[str] = {
     "no_op",
 }
 
+# drop_rows 动作允许的删行规则白名单
 ALLOWED_DROP_RULES: Set[str] = {
     "nan_or_negative_physical",
     "negative_physical",
     "nan_any",
 }
 
+# 确定性执行顺序：先对齐列名 -> 再删脏行 -> 再做量纲缩放 -> 删除泄漏列 -> 本地标签清洗 -> 隔离/空操作
+# （保证即使 LLM 输出的动作顺序不同，执行结果也完全可复现）
 ACTION_EXECUTION_ORDER: Dict[str, int] = {
     "rename_columns": 1,
     "drop_rows": 2,
@@ -44,11 +47,11 @@ ACTION_EXECUTION_ORDER: Dict[str, int] = {
 
 
 class PlanValidationError(ValueError):
-    """Raised when a Remediation Plan violates the Executor schema or whitelist."""
+    """当 JSON 治理方案违反执行器 Schema 规范或动作白名单时抛出的校验异常。"""
 
 
 def validate_plan(plan: Dict[str, Any], valid_nodes: Sequence[str]) -> List[Dict[str, Any]]:
-    """Strictly validate a Remediation Plan JSON against the Executor whitelist."""
+    """对照执行器动作白名单与参数约束，严格校验 JSON 治理方案的合法性。"""
     if not isinstance(plan, dict):
         raise PlanValidationError("Remediation plan must be a JSON object.")
     actions = plan.get("actions")
@@ -58,6 +61,7 @@ def validate_plan(plan: Dict[str, Any], valid_nodes: Sequence[str]) -> List[Dict
     node_set = set(valid_nodes)
     validated: List[Dict[str, Any]] = []
 
+    # 逐条校验动作：必须包含合法的 action 类型、非空 evidence 证据、合规的目标节点与参数
     for idx, act in enumerate(actions):
         if not isinstance(act, dict):
             raise PlanValidationError(f"Action #{idx} must be a dict.")
@@ -83,6 +87,7 @@ def validate_plan(plan: Dict[str, Any], valid_nodes: Sequence[str]) -> List[Dict
                     f"Action #{idx} ('{atype}') references unknown node '{node}'. Valid: {sorted(node_set)}"
                 )
 
+        # 校验 rename_columns 参数：必须是非空字典，且禁止重命名覆盖标签列
         if atype == "rename_columns":
             mapping = act.get("mapping")
             if not isinstance(mapping, dict) or not mapping:
@@ -93,6 +98,7 @@ def validate_plan(plan: Dict[str, Any], valid_nodes: Sequence[str]) -> List[Dict
                 if v in ("attack_cat", "label"):
                     raise PlanValidationError(f"Action #{idx} cannot rename into label column '{v}'.")
 
+        # 校验 rescale 参数：cols 必须为非空列名列表，factor 必须为有限正数
         elif atype == "rescale":
             cols = act.get("cols")
             factor = act.get("factor")
@@ -105,6 +111,7 @@ def validate_plan(plan: Dict[str, Any], valid_nodes: Sequence[str]) -> List[Dict
             if not np.isfinite(fval) or fval <= 0:
                 raise PlanValidationError(f"Action #{idx} (rescale) factor must be finite > 0, got {fval}.")
 
+        # 校验 drop_rows 参数：rule 必须在允许的删行规则白名单内
         elif atype == "drop_rows":
             rule = act.get("rule", "nan_or_negative_physical")
             if rule not in ALLOWED_DROP_RULES:
@@ -112,6 +119,7 @@ def validate_plan(plan: Dict[str, Any], valid_nodes: Sequence[str]) -> List[Dict
                     f"Action #{idx} (drop_rows) invalid rule '{rule}'. Allowed: {sorted(ALLOWED_DROP_RULES)}"
                 )
 
+        # 校验 local_cl_clean 参数：exempt_classes 必须为字符串列表
         elif atype == "local_cl_clean":
             exempt = act.get("exempt_classes", [])
             if not isinstance(exempt, list) or not all(isinstance(c, str) for c in exempt):
@@ -127,10 +135,10 @@ def execute_remediation_plan(
     plan: Dict[str, Any],
     disable_rare_exempt: bool = False,
 ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
-    """Execute a validated Remediation Plan deterministically and return (merged_df, audit_log)."""
+    """确定性地执行已通过白名单校验的治理方案，返回 (治理后合并训练表, 完整审计日志)。"""
     validated = validate_plan(plan, valid_nodes=list(nodes.keys()))
 
-    # Work on clean copies; attach original row position tracker for CL noise F1 audit
+    # 复制各节点数据并记录原始行号 orig_pos，以便删行/清洗后仍能精确对齐真值表审计噪声 F1
     work: Dict[str, pd.DataFrame] = {}
     orig_pos: Dict[str, np.ndarray] = {}
     for nid, df in nodes.items():
@@ -141,7 +149,7 @@ def execute_remediation_plan(
     audit_steps: List[Dict[str, Any]] = []
     cl_flagged_indices: Dict[str, List[int]] = {}
 
-    # Sort deterministically by execution phase while preserving order within phase
+    # 按预设阶段顺序（ACTION_EXECUTION_ORDER）排序后依次执行治理动作
     ordered = sorted(
         enumerate(validated),
         key=lambda pair: (ACTION_EXECUTION_ORDER[pair[1]["action"]], pair[0]),
@@ -150,6 +158,7 @@ def execute_remediation_plan(
     for _, act in ordered:
         atype = act["action"]
 
+        # 1. 重命名语义别名列（仅当原列存在且目标标准列尚不存在时执行）
         if atype == "rename_columns":
             nid = act["node"]
             df = work[nid]
@@ -165,6 +174,7 @@ def execute_remediation_plan(
                 "evidence": act["evidence"],
             })
 
+        # 2. 剔除含 NaN 或非负物理列出现负值的损坏行，并同步更新 orig_pos 行号映射
         elif atype == "drop_rows":
             nid = act["node"]
             rule = act.get("rule", "nan_or_negative_physical")
@@ -190,6 +200,7 @@ def execute_remediation_plan(
                 "evidence": act["evidence"],
             })
 
+        # 3. 单位/量纲还原：将指定列乘以恢复因子 factor
         elif atype == "rescale":
             nid = act["node"]
             factor = float(act["factor"])
@@ -208,6 +219,7 @@ def execute_remediation_plan(
                 "evidence": act["evidence"],
             })
 
+        # 4. 全局删除伪快捷（Shortcut / 泄漏）列：从所有节点表中移除该列以保证特征空间一致
         elif atype == "drop_column":
             col = act["col"]
             dropped_from = []
@@ -222,6 +234,7 @@ def execute_remediation_plan(
                 "evidence": act["evidence"],
             })
 
+        # 5. 本地自信学习（Confident Learning）去噪：在节点本地执行并剔除疑似错标样本（默认豁免罕见攻击类）
         elif atype == "local_cl_clean":
             nid = act["node"]
             if nid in quarantined:
@@ -233,7 +246,7 @@ def execute_remediation_plan(
                 exempt_classes=exempt,
                 exclude_cols={"attack_cat", "label"},
             )
-            # Map local positional indices back to original pre-drop indices for GT evaluation
+            # 将本地删行后的相对位置索引映射回初始行号，供评测模块计算样本级噪声 F1
             mapped_orig = [int(orig_pos[nid][i]) for i in flagged_local_pos]
             cl_flagged_indices[nid] = mapped_orig
 
@@ -253,6 +266,7 @@ def execute_remediation_plan(
                 "evidence": act["evidence"],
             })
 
+        # 6. 隔离节点（严重不可修复时整节点剔除）与 7. 空操作（健康节点/Non-IID 正常节点）
         elif atype == "quarantine_node":
             nid = act["node"]
             quarantined.add(nid)
@@ -271,6 +285,7 @@ def execute_remediation_plan(
                 "evidence": act["evidence"],
             })
 
+    # 合并所有未被隔离节点的治理后数据表，生成最终用于下游训练的 merged_df 与完整审计日志
     active_dfs = [work[nid] for nid in sorted(work.keys()) if nid not in quarantined]
     if not active_dfs:
         raise RuntimeError("All nodes were quarantined; cannot merge empty training set.")
