@@ -71,12 +71,12 @@
 
 ### 3.1 总体架构
 
-![系统总体架构图](../figures/fig1_architecture.png)
+![系统总体架构图](../results/figures/fig1_architecture.png)
 
 系统严格划分为 **共享基础设施层**、**Python 数据面（隔离沙箱 + 确定性执行器）** 与 **LLM 控制面（Node Agents + Coordinator Agent）** 三个层次：
 
-1. **共享基础设施层（`src/infra.py`，所有方法共用，不计入创新）**：执行表头空白规范化、重复表头行自动剥离、`±Inf → NaN` 转换以及确定性正则 Schema 对齐。该层保证不会将“20 行正则能解决的常规列名规范化”包装成 LLM 创新；LLM 仅处理正则未命中的残余语义别名列。
-2. **节点沙箱与本地工具集（`src/tools_node.py`）**：每个节点被封装在独立的 `NodeSandbox` 对象中，私有持有本地 DataFrame `_df`，仅暴露 7 个确定性只读诊断工具：
+1. **共享基础设施层（`code/src/data_plane/infra.py`，所有方法共用，不计入创新）**：执行表头空白规范化、重复表头行自动剥离、`±Inf → NaN` 转换以及确定性正则 Schema 对齐。该层保证不会将“20 行正则能解决的常规列名规范化”包装成 LLM 创新；LLM 仅处理正则未命中的残余语义别名列。
+2. **节点沙箱与本地工具集（`code/src/data_plane/node_sandbox.py`）**：每个节点被封装在独立的 `NodeSandbox` 对象中，私有持有本地 DataFrame `_df`，仅暴露 7 个确定性只读诊断工具：
    - `schema_profile()`：列清单、dtype、缺失率、正则未命中残余列及其 Benign 锚点分布轮廓；
    - `quantile_profile(label_filter="Normal")`：Benign 锚点分位数（含正值中位数 `p50_pos`，规避零膨胀列除零问题）；
    - `conservation_check()`：物理守恒校验——两条主守恒式（容差 5%）：`sbytes ≈ spkts × smean`、`dbytes ≈ dpkts × dmean`，以及两条量级辅助式（容差 50%）：`sload ≈ sbytes × 8 / dur`、`dload ≈ dbytes × 8 / dur`；
@@ -84,18 +84,18 @@
    - `feature_label_mi()`：各数值列与标签的归一化互信息 `MI(X; Y) / H(Y)`；
    - `row_health()`：NaN 行、物理非负列出现负值的行数及基础设施层修复统计；
    - `confident_learning(exempt_classes, exclude_cols)`：本地 3 折分层交叉验证置信学习，采用噪声自适应自置信阈值 $t_j = \mathbb{E}[\hat{p}(\tilde{y}=j\mid x)\mid \tilde{y}=j]$ 计算 `suspected_noise_rate`、`high_conf_conflict_rate`、`mean_self_confidence` 与 `cv_macro_f1`；**疑似噪声行索引严格留存节点本地，绝不跨边界返回**。
-3. **协调器摘要工具（`src/tools_coord.py`）**：仅操作节点 JSON 摘要，绝不持有任何 DataFrame 引用：
+3. **协调器摘要工具（`code/src/control_plane/coord_tools.py`）**：仅操作节点 JSON 摘要，绝不持有任何 DataFrame 引用：
    - `compare_anchor_quantiles()`：计算跨节点稳健中位参考倍率与 $\log_{10}$ 漂移量，并生成“残余未映射列 vs 缺失规范列”的参考分布对照表；
    - `compare_mi()`：计算每个特征跨节点归一化 MI 的极差与稳健 z-score（MAD 下界 `0.02`），精准暴露单节点作弊列；
    - `aggregate_histograms()`：汇总全局类别计数（零样本），识别全局稀缺类及其集中宿节点；
    - `query_node(node, tool, args)`：向指定节点发起最多 3 轮白名单追问（典型闭环：先由 `compare_mi` 识别作弊列 → 追问各节点以 `exclude_cols=[作弊列], exempt_classes=[全局稀缺类]` 重跑 `confident_learning`）。
-4. **确定性执行器（`src/executor.py`）**：严格校验 Coordinator 输出的 Remediation Plan JSON（每条动作必须附非空 `evidence` 数值引用），按固定确定性顺序执行白名单动作：`rename_columns → drop_rows → rescale → drop_column → local_cl_clean → quarantine_node → no_op`。
+4. **确定性执行器（`code/src/data_plane/executor.py`）**：严格校验 Coordinator 输出的 Remediation Plan JSON（每条动作必须附非空 `evidence` 数值引用），按固定确定性顺序执行白名单动作：`rename_columns → drop_rows → rescale → drop_column → local_cl_clean → quarantine_node → no_op`。
 
 ### 3.2 三条代码级硬隔离铁律与自动化审计
 
-- **铁律 1（零行级数据出域）**：所有节点工具返回值必须通过 `assert_summary_safe()` 递归白名单校验，拦截任何 `DataFrame`、`Series`、`ndarray`、含 `row_indices/raw_rows` 键名或超长列表（`>80` 项）。已通过 `tests/test_isolation.py`（4/4 PASSED）。
-- **铁律 2（LLM 零数据写权限）**：LLM 只产出 JSON 方案，由 `validate_plan()` + `execute_remediation_plan()` 校验执行，已通过 `tests/test_executor.py`（3/3 PASSED）。
-- **铁律 3（全程审计与防泄漏冻结）**：所有 LLM 请求、工具调用与响应脱敏落盘为 `transcripts/<scenario>/*.jsonl`；API Key 仅在运行时无接触只读加载并经正则脱敏保护，绝不落盘或打印。两套通用提示词（`prompts/node_agent.md` 与 `prompts/coordinator_agent.md`）仅包含通用角色、工具定义与统计学原则，**不含任何具体列名、漂移因子、节点编号、数值阈值、数据集名或攻击类名**，通过 `tests/test_prompt_leak.py`（2/2 PASSED）并在 P3 后冻结：
+- **铁律 1（零行级数据出域）**：所有节点工具返回值必须通过 `assert_summary_safe()` 递归白名单校验，拦截任何 `DataFrame`、`Series`、`ndarray`、含 `row_indices/raw_rows` 键名或超长列表（`>80` 项）。已通过 `code/tests/test_isolation.py`（4/4 PASSED）。
+- **铁律 2（LLM 零数据写权限）**：LLM 只产出 JSON 方案，由 `validate_plan()` + `execute_remediation_plan()` 校验执行，已通过 `code/tests/test_executor.py`（2/2 PASSED）。
+- **铁律 3（全程审计与防泄漏冻结）**：所有 LLM 请求、工具调用与响应脱敏落盘为 JSONL 日志（代表性样本归档于 `results/sample_run/Ours-Full.jsonl`）；API Key 仅在运行时无接触只读加载并经正则脱敏保护，绝不落盘或打印。两套通用提示词（`code/prompts/node_agent.md` 与 `code/prompts/coordinator_agent.md`）仅包含通用角色、工具定义与统计学原则，**不含任何具体列名、漂移因子、节点编号、数值阈值、数据集名或攻击类名**，通过 `code/tests/test_prompt_leak.py`（2/2 PASSED）并在 P3 后冻结：
   - `node_agent.md` SHA256：`67f1ba2cd5bb521ad01554ac86d1f1e79e962333d053003818110111a10f6602`
   - `coordinator_agent.md` SHA256：`b479ebeb457d7b562f28f340c1fff8cee8781d8bbea083f87a4e817feb8ece7d`
 
@@ -115,7 +115,7 @@
 
 ### 4.2 随机化故障生成器与严格种子隔离
 
-为彻底杜绝“提示词背答案”质疑，`src/scenario_gen.py(seed)` 在每个场景中全随机化注入：
+为彻底杜绝“提示词背答案”质疑，`code/src/experiments/scenario_gen.py` 在每个场景中全随机化注入：
 1. **节点编号随机置换**：`A/B/C/D → {node_1..node_4}` 每次随机重排；
 2. **Role B 故障**：随机抽取 2–3 列替换为正则不可命中的语义别名（从 12 列语义词库抽取）+ 随机单位漂移因子 $\in \{1000, 1/8, 1024\}$ 作用于随机 2–4 个字节/负载列 + 1.2%–2.0% 脏行（负哨兵 `-999/-1`、`Inf/NaN` 及 1 行重复表头）；
 3. **Role C 故障**：标签噪声率 $\sim \text{Uniform}(0.22, 0.35)$（P1 校准使单节点故障对全局 RF/HistGB Macro-F1 均稳定造成 `≥ 0.02` 退化，实测均值退化 RF `+0.0312`、HistGB `+0.0354`）+ 单节点作弊列（列名从 10 个采集元数据名池随机抽取；在所有节点与测试集均存在，仅 Role C 上等于观测标签编码加微小噪声，其余节点及 `unsw_test` 上为同分布独立随机值）；
@@ -136,7 +136,7 @@
 
 ### 5.1 下游主终点与 Rare-4 保护结果（10 个盲测场景 `seed 100–109`）
 
-![主实验 10 类 Macro-F1 对比](../figures/fig2_main_results.png)
+![主实验 10 类 Macro-F1 对比](../results/figures/fig2_main_results.png)
 
 | 方法组 | RF Macro-F1 (均值±SD) | RF Rare-4 Recall | RF 二分类 F1 | HistGB Macro-F1 (均值±SD) | HistGB Rare-4 Recall | HistGB 二分类 F1 | Rare-4 训练保留率 |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -171,9 +171,9 @@
 
 ### 5.3 控制面指标、稀缺类保护与三大诚实学术洞察
 
-![消融与控制面安全精度矩阵](../figures/fig3_ablation_control_plane.png)
+![消融与控制面安全精度矩阵](../results/figures/fig3_ablation_control_plane.png)
 
-![Rare-4 训练留存与下游召回对比](../figures/fig4_rare4_retention_recall.png)
+![Rare-4 训练留存与下游召回对比](../results/figures/fig4_rare4_retention_recall.png)
 
 | 方法组 | 单位漂移 P / R / 因子 | 作弊列精确率 | 残余别名准确率 | 噪声节点召回 / 误报数 | 样本级 Noise F1 | 脏行修复 | Node D 误处置(总计/10) | 平均 Tokens / 追问轮 / 耗时 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -209,7 +209,7 @@
 
 ## 第 6 章 跨数据集零改动泛化验证（CICIDS-2017 / CICIDS-2018）
 
-![CICIDS-2017 突发 DDoS vs 真故障归因热力图](../figures/fig5_cicids_burst_vs_fault.png)
+![CICIDS-2017 突发 DDoS vs 真故障归因热力图](../results/figures/fig5_cicids_burst_vs_fault.png)
 
 为检验通用提示词是否真正脱离 UNSW-NB15 特定先验，我们在**冻结提示词零修改**（SHA256 完全一致）的前提下，直接迁移至真实时序数据集 CICIDS-2017 与跨版本 CICIDS-2018：
 
@@ -223,24 +223,24 @@
 ## 第 7 章 局限性声明与未来工作
 
 1. **模拟边界诚实声明**：主实验的多节点故障采用受控合成注入（UNSW-NB15 静态表切分 + 随机化故障生成器），无法完全复现真实生产网络中的非对称路由丢包、TCP 重传抖动或渐进概念漂移；CICIDS-2017 时序分片与 CICIDS-2018 真实脏数据体检作为跨数据集现实补充。
-2. **零故障干净对照的 CL 相对基线问题**：在 `seed 200–202` 零故障场景上，Coordinator 因缺少真实高噪节点对比，对 10 类小样本 Node D 的自然较高分类模糊度（`0.11` vs `0.04`）过于敏感。未来可在 `tools_node.py` 中增加**类别数/样本量校正后的预期噪声基线**或硬性强制要求 `query_node` 至少执行 1 轮（同样可消除 `seed 102 rep 2` 的偶发跳轮，将稳定性从 8/9 推向 9/9）。
+2. **零故障干净对照的 CL 相对基线问题**：在 `seed 200–202` 零故障场景上，Coordinator 因缺少真实高噪节点对比，对 10 类小样本 Node D 的自然较高分类模糊度（`0.11` vs `0.04`）过于敏感。未来可在 `node_sandbox.py` 中增加**类别数/样本量校正后的预期噪声基线**或硬性强制要求 `query_node` 至少执行 1 轮（同样可消除 `seed 102 rep 2` 的偶发跳轮，将稳定性从 8/9 推向 9/9）。
 3. **推理成本与多数投票**：离线数据体检虽可接受 136s / 63k tokens，但在大规模超百节点场景下可引入分层汇总与 3 次轻量化自一致性投票（Self-Consistency）进一步提升决策确定性。
 
 ---
 
 ## 附录：可复现性清单与自动化验证记录
 
-- **完整代码与数据路径**：全部位于 `course_project/` 下（`src/`、`prompts/`、`tests/`、`runs/`、`transcripts/`、`results/`、`figures/`、`report/`）；根目录原始 `data/`、`legacy/`、`v2_research/` 与 Key 文件零改动。
-- **冻结提示词清单**：`course_project/prompts/FROZEN_MANIFEST.json`。
-- **自动化单元测试（`python -m pytest -v course_project/tests/`）**：**9/9 PASSED**（`test_isolation.py` 4/4、`test_executor.py` 3/3、`test_prompt_leak.py` 2/2）。
+- **完整代码与数据路径**：全部位于 `course_project/` 下（`env/`、`report/`、`code/`、`results/`）；根目录原始 `data/`、`legacy/`、`v2_research/` 与 Key 文件零改动。
+- **冻结提示词清单**：`course_project/code/prompts/FROZEN_MANIFEST.json`。
+- **自动化单元测试（`python -m pytest -v course_project/code/tests/`）**：**9/9 PASSED**（`test_e2e_replay.py` 1/1、`test_isolation.py` 4/4、`test_executor.py` 2/2、`test_prompt_leak.py` 2/2）。
 - **核心复现命令**：
   ```bash
-  python -m pytest -v course_project/tests/
-  python -u -m course_project.src.run_experiments --stage p4_baselines --seeds 100-109 --clean-seeds 200-202
-  python -u -m course_project.src.run_experiments --stage p5_llm --seeds 100-109 --clean-seeds 200-202 --workers 4
-  python -u -m course_project.src.run_experiments --stage p5_eval --seeds 100-109 --clean-seeds 200-202
-  python -u -m course_project.src.run_experiments --stage p6_stability --seeds 100-102 --workers 3
-  python -u -m course_project.src.run_experiments --stage p6_aggregate --seeds 100-109 --clean-seeds 200-202
-  python -u -m course_project.src.cicids_demo
-  python -m course_project.src.make_figures
+  python -m pytest -v course_project/code/tests/
+  python -u -m course_project.code.src.experiments.run_benchmark --stage p4_baselines --seeds 100-109 --clean-seeds 200-202
+  python -u -m course_project.code.src.experiments.run_benchmark --stage p5_llm --seeds 100-109 --clean-seeds 200-202 --workers 4
+  python -u -m course_project.code.src.experiments.run_benchmark --stage p5_eval --seeds 100-109 --clean-seeds 200-202
+  python -u -m course_project.code.src.experiments.run_benchmark --stage p6_stability --seeds 100-102 --workers 3
+  python -u -m course_project.code.src.experiments.run_benchmark --stage p6_aggregate --seeds 100-109 --clean-seeds 200-202
+  python -u -m course_project.code.src.experiments.cicids_demo
+  python -m course_project.code.src.experiments.make_figures
   ```
