@@ -16,11 +16,11 @@ legacy/
 v2_research/
 docs/
 _archive/
-course_project/_archive/
 .swarm_plan.md
 *.md
-!course_project/**/*.md
 !README.md
+!report/**/*.md
+!code/**/*.md
 
 # === 4. Python 缓存与虚拟环境 ===
 __pycache__/

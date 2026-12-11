@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from course_project.code.src.control_plane.mas_runner import PROMPTS_DIR, get_prompt_hashes, run_full_mas
-from course_project.code.src.data_plane.executor import execute_remediation_plan
-from course_project.code.src.experiments import run_benchmark
-from course_project.code.tests.replay_client import ReplayLLMClient
+from src.control_plane.mas_runner import PROMPTS_DIR, get_prompt_hashes, run_full_mas
+from src.data_plane.executor import execute_remediation_plan
+from src.experiments import run_benchmark
+from tests.replay_client import ReplayLLMClient
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "seed_100"
 

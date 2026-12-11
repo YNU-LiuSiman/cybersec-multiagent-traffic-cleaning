@@ -1,6 +1,6 @@
 """Generate 5 publication-quality figures for P7 report and presentation slides.
 
-Figures generated under `course_project/figures/`:
+Figures generated under `results/figures/`:
 1. fig1_architecture.png          -- LLM Control Plane x Python Data Plane architecture diagram
 2. fig2_main_results.png          -- Main 10-class Macro-F1 (RF & HistGB, mean +/- SD across 10 eval seeds)
 3. fig3_ablation_control_plane.png -- Ablation delta + Control-plane accuracy/protection heatmap

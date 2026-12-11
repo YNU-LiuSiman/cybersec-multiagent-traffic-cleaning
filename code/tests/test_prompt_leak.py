@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from course_project.code.src.data_plane.infra import UNSW_CANONICAL_COLS
-from course_project.code.src.experiments.scenario_gen import (
+from src.data_plane.infra import UNSW_CANONICAL_COLS
+from src.experiments.scenario_gen import (
     ALL_UNSW_CLASSES,
     RESIDUAL_ALIAS_POOL,
     SHORTCUT_COL_POOL,

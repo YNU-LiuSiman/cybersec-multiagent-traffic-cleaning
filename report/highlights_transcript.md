@@ -1,6 +1,6 @@
 # 多智能体协商高光实录（真实 Transcript 精选）
 
-> 本实录全部摘自冻结提示词后的真实运行落盘日志（`course_project/runs/` 与 `course_project/transcripts/`），所有数值与工具调用链均可逐字溯源复核。
+> 本实录全部摘自冻结提示词后的真实运行落盘日志（代表性样本已归档于 `results/sample_run/`，完整历史日志备份于 `_archive/`），所有数值与工具调用链均可逐字溯源复核。
 
 ---
 

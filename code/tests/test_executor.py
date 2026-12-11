@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from course_project.code.src.data_plane.executor import (
+from src.data_plane.executor import (
     PlanValidationError,
     execute_remediation_plan,
     validate_plan,

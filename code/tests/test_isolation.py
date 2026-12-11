@@ -6,9 +6,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from course_project.code.src.control_plane.coord_tools import CoordinatorToolkit
-from course_project.code.src.data_plane.isolation import IsolationViolationError, assert_summary_safe
-from course_project.code.src.data_plane.node_sandbox import NodeSandbox
+from src.control_plane.coord_tools import CoordinatorToolkit
+from src.data_plane.isolation import IsolationViolationError, assert_summary_safe
+from src.data_plane.node_sandbox import NodeSandbox
 
 
 def _make_sample_df() -> pd.DataFrame:

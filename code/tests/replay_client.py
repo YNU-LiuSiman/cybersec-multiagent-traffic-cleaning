@@ -7,7 +7,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional
 
-from course_project.code.src.control_plane.llm_client import LLMCallResult
+from src.control_plane.llm_client import LLMCallResult
 
 
 class ReplayLLMClient:

@@ -230,17 +230,21 @@
 
 ## 附录：可复现性清单与自动化验证记录
 
-- **完整代码与数据路径**：全部位于 `course_project/` 下（`env/`、`report/`、`code/`、`results/`）；根目录原始 `data/`、`legacy/`、`v2_research/` 与 Key 文件零改动。
-- **冻结提示词清单**：`course_project/code/prompts/FROZEN_MANIFEST.json`。
-- **自动化单元测试（`python -m pytest -v course_project/code/tests/`）**：**9/9 PASSED**（`test_e2e_replay.py` 1/1、`test_isolation.py` 4/4、`test_executor.py` 2/2、`test_prompt_leak.py` 2/2）。
+- **完整代码与数据路径**：根目录直接采用 `env/`、`report/`、`code/`、`results/` 四分法交付结构；原始 `data/` 与本地 Key 文件保持未改动。
+- **冻结提示词清单**：`code/prompts/FROZEN_MANIFEST.json`。
+- **自动化单元测试（`python -m pytest -v code/tests/`）**：**9/9 PASSED**（`test_e2e_replay.py` 1/1、`test_isolation.py` 4/4、`test_executor.py` 2/2、`test_prompt_leak.py` 2/2）。
 - **核心复现命令**：
   ```bash
-  python -m pytest -v course_project/code/tests/
-  python -u -m course_project.code.src.experiments.run_benchmark --stage p4_baselines --seeds 100-109 --clean-seeds 200-202
-  python -u -m course_project.code.src.experiments.run_benchmark --stage p5_llm --seeds 100-109 --clean-seeds 200-202 --workers 4
-  python -u -m course_project.code.src.experiments.run_benchmark --stage p5_eval --seeds 100-109 --clean-seeds 200-202
-  python -u -m course_project.code.src.experiments.run_benchmark --stage p6_stability --seeds 100-102 --workers 3
-  python -u -m course_project.code.src.experiments.run_benchmark --stage p6_aggregate --seeds 100-109 --clean-seeds 200-202
-  python -u -m course_project.code.src.experiments.cicids_demo
-  python -m course_project.code.src.experiments.make_figures
+  # 零费用离线验收（仓库根目录执行）
+  python -m pytest -v code/tests/
+
+  # 离线图表重绘与全量实验（进入 code/ 目录运行模块）
+  cd code
+  python -m src.experiments.make_figures
+  python -u -m src.experiments.run_benchmark --stage p4_baselines --seeds 100-109 --clean-seeds 200-202
+  python -u -m src.experiments.run_benchmark --stage p5_llm --seeds 100-109 --clean-seeds 200-202 --workers 4
+  python -u -m src.experiments.run_benchmark --stage p5_eval --seeds 100-109 --clean-seeds 200-202
+  python -u -m src.experiments.run_benchmark --stage p6_stability --seeds 100-102 --workers 3
+  python -u -m src.experiments.run_benchmark --stage p6_aggregate --seeds 100-109 --clean-seeds 200-202
+  python -u -m src.experiments.cicids_demo
   ```

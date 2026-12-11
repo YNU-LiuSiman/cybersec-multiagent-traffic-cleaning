@@ -19,7 +19,7 @@ import pandas as pd
 from ..data_plane.infra import UNSW_CANONICAL_COLS, UNSW_RARE4_CLASSES
 
 # 数据集文件路径配置
-DATA_DIR = Path(r"D:\WARE_HOUSE\desktop_file\云大学科\网安实训中级\网安实训选题\data")
+DATA_DIR = Path(__file__).resolve().parents[3] / "data"
 UNSW_TRAIN_PATH = DATA_DIR / "unsw_train.parquet"
 UNSW_TEST_PATH = DATA_DIR / "unsw_test.parquet"
 

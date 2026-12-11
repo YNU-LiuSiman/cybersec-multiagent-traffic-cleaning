@@ -17,8 +17,8 @@ from ..data_plane.confident_learning import run_local_confident_learning
 from ..data_plane.infra import clean_cic_csv_infra
 from ..data_plane.isolation import assert_summary_safe
 
-DATA_DIR = Path(r"D:\WARE_HOUSE\desktop_file\云大学科\网安实训中级\网安实训选题\data")
 BASE_DIR = Path(__file__).resolve().parents[3]
+DATA_DIR = BASE_DIR / "data"
 RESULTS_DIR = BASE_DIR / "results" / "tables"
 TRANSCRIPTS_DIR = BASE_DIR / "transcripts" / "cicids_demo"
 
