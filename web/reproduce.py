@@ -76,7 +76,9 @@ def run(mode, seed, emit):
             data["fields_returned"] = list(out)
         if "outcome" in data:
             result = data.pop("outcome")
-            data.update({k: result[k] for k in ("action", "node", "rows_removed", "factor", "rows_excluded") if k in result})
+            keys = ("action", "node", "rows_removed", "rows_remaining", "factor", "rows_excluded",
+                    "applied_mapping", "cols", "col", "dropped_from_nodes", "exempt_classes", "rule")
+            data.update({k: result[k] for k in keys if k in result})
         phase = 1 if kind in ("diagnose", "report", "upload") else 3 if kind in ("accepted","apply","applied","merge") else 2
         emit(phase, labels[kind], kind=kind, **data)
 

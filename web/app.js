@@ -157,7 +157,7 @@ function showTime(){
   $('.play').setAttribute('aria-label',running?'暂停':elapsed>=100?'重新播放':'播放');
  }
 }
-function pause(){running=false;cancelAnimationFrame(raf);showTime()}
+function pause(){if(running)setPanelMotion('pause');running=false;cancelAnimationFrame(raf);showTime()}
 function seek(t,force=false){
  if(!reviewing())return;
  elapsed=Math.min(100,Math.max(0,t));
@@ -185,7 +185,7 @@ function toggle(){
  if(!running&&(pane!==0||mode!==0)){pane=mode=0;seek(elapsed,true)}
  if(running){pause();return}
  if(elapsed>=100)seek(0,true);
- running=true;prevTime=performance.now();showTime();raf=requestAnimationFrame(tick)
+ setPanelMotion('play');running=true;prevTime=performance.now();showTime();raf=requestAnimationFrame(tick)
 }
 const methods=['直接合并','孤立森林','全局置信学习','固定规则','去掉协调器','去掉正常流量锚点','去掉稀有类豁免','完整方案','已知故障参考'];
 const explain=[
@@ -385,7 +385,7 @@ const actions={
  nodeinfo:nodeInfo,jobinfo:()=>showModal('实验详情',jobReport()+operationList()),
  savejob:()=>download('FlowTrace-'+record.id+'.json',JSON.stringify(record,null,2),'application/json'),
  present:presentation,play:toggle,reset:()=>changeStage(0),next:()=>changeStage(step+1),prev:()=>changeStage(step-1),
- speed:()=>{speed=({1:1.5,1.5:2,2:.5,.5:1})[speed];$('[data-act="speed"]').textContent=speed+'×'},
+ speed:()=>{speed=({1:1.5,1.5:2,2:.5,.5:1})[speed];setPanelMotion('rate');$('[data-act="speed"]').textContent=speed+'×'},
  nextNode:()=>{pause();moveSel(sel+1)},backNode:()=>{pause();moveSel(sel-1)},
  fit:()=>{pause();focusNode=-1;pane=0;inspect();if(busy(record)){follow=false;$('.progress').outerHTML=runStrip()}drawScene()},
  full:screen,keys,about,evidence,pairs:()=>pairs(-1),export:exportComparison,
@@ -403,6 +403,12 @@ document.addEventListener('click',e=>{
  if(!b)return;
  const d=b.dataset;
  if('event'in d)return eventModal(+d.event);
+ if(d.act==='again'){pause();setPanelMotion('restart');return}
+ if('operation'in d){
+  const c=story.find(x=>x.e.kind==='applied'&&x.e.index===+d.operation+1);
+  if(c){pause();seek(c.at,true)}
+  return
+ }
  if('outcome'in d){
   const x=(record?cache.steps:DATA.steps)[+d.outcome];
   return showModal(actionLabel(x.action),pp('执行对象',targetName(x.node))+'<p>'+esc(x.evidence)+'</p>'+raw(x,'执行结果'))
@@ -456,4 +462,11 @@ $('#modal').addEventListener('click',e=>{
  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)e.target.close()
 });
 chapters();updateFlow();render();
+function previewExecution(){
+ if(location.hash!=='#execution'||busy(record))return;
+ if(page||record||presenter)setRecord(null);
+ changeStage(5);toggle()
+}
+window.addEventListener('hashchange',previewExecution);
+previewExecution();
 if(local)contact();
