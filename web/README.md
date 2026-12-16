@@ -1,5 +1,13 @@
 # FlowTrace 多智能体协同治理实验台
 
+## 公网演示
+
+[打开公开演示](https://flowtrace.mddcommunity.top:80/) · [直接播放执行器](https://flowtrace.mddcommunity.top:80/#execution) · [GitHub 发布分支](https://github.com/YNU-LiuSiman/cybersec-multiagent-traffic-cleaning/tree/flowtrace-demo)
+
+复制完整链接时保留端口 80。此服务器的 443 已有其他用途，网站通过现有的 TLS 分流入口提供 HTTPS。公网只有静态回放，关闭本地电脑后仍能访问。实算和密钥均留在本机。
+
+更新网页时，在项目根目录运行 `python -B web/publish_demo.py`。脚本根据当前工作区生成独立网页，向公开的 flowtrace-demo 分支提交网页与浏览器源码，不修改 main。发布前确认演示数据可公开。服务器每约五分钟检查一次该分支，仅取 index.html，检查通过后原子替换。需要立即更新时在服务器运行 `sudo systemctl start flowtrace-sync.service`。通过 `systemctl status flowtrace-sync.timer` 检查定时器，通过 `cat /var/lib/flowtrace-site/current` 核对版本。证书由 Certbot 定时续期。
+
 ## 课堂使用
 
 Windows 双击 [start.cmd](start.cmd)，或双击“期末汇报”下的“启动 FlowTrace.cmd”。保留命令窗口，浏览器会打开本机地址。也可在仓库根目录用安装了[项目依赖](../env/requirements.txt)的 Python 环境启动。

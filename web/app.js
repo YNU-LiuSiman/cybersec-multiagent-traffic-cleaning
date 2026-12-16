@@ -45,7 +45,7 @@ const title=(s,meta,tools)=>`<div class="title between"><div class="row title-ma
 const viewport=()=>document.fullscreenElement?'fit':'full';
 function renderTop(){
  $('nav').innerHTML=pages.map((v,i)=>`<button data-page="${i}" ${page===i?'class="active" aria-current="page"':''}>${I(['net','compare','layers','audit'][i])}${v}</button>`).join('');
- $('#util').innerHTML=`<button data-act="run" class="row state ${busy(state.job)?'busy':''} ${!connected?'disconnected':''}"><i class="dot"></i>${!local?'离线回放':!connected?'本地未连接':busy(state.job)?'实验运行中':'本地已连接'}${I('down')}</button><i class="divider"></i>${ico('keys','keyboard','快捷键') }${ico('full',viewport(),'切换全屏')}`
+ $('#util').innerHTML=`<button data-act="${!local&&location.protocol==='https:'?'about':'run'}" class="row state ${busy(state.job)?'busy':''} ${!connected?'disconnected':''}"><i class="dot"></i>${!local?(location.protocol==='https:'?'公开演示':'离线回放'):!connected?'本地未连接':busy(state.job)?'实验运行中':'本地已连接'}${I('down')}</button><i class="divider"></i>${ico('keys','keyboard','快捷键') }${ico('full',viewport(),'切换全屏')}`
 }
 function moveSel(i){
  sel=(i+4)%4;focusNode=sel;pane=hasTrace()?1:0;

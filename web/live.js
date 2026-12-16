@@ -14,6 +14,7 @@ const topMeta=()=>review?'实验回看 · '+modeText(record):record?`UNSW-NB15 <
 function toolbar(){
  if(review)return btn('returnRun','reset','返回本次结果','primary');
  if(presenter)return btn('present','screen','退出演示','primary');
+ if(!local&&location.protocol==='https:')return btn('about','info','实验说明')+btn('present','screen','演示模式','primary');
  return (record?btn('archive','reset','归档回放'):btn('present','screen','演示模式'))+
  (local?btn('history','clock','实验记录'):'')+
  btn('run','terminal',busy(state.job)?'运行详情':'运行实验','primary')
