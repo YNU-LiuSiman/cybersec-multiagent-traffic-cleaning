@@ -51,7 +51,7 @@ def snapshot():
 
 def build():
     html = read(HERE / "index.html")
-    for target in ("style.css", "topology.js", "app.js"):
+    for target in ("style.css", "topology.js", "live.js", "app.js"):
         html = html.replace("<!--" + target + "-->", read(HERE / target))
     payload = json.dumps(snapshot(), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     return html.replace("<!--data-->", payload.replace("<", "\\u003c"))

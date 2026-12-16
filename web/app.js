@@ -37,34 +37,51 @@ const raw=(d,label='查看原始统计')=>`<details><summary>${label}</summary><
 const pages=['协同工作台','实验对照','跨集验证','执行审计'], stages=['节点巡检','跨节点对比','协调器追问','执行与复核'];
 const durations=[0,20,45,75,100], defaults=[0,3,3,0], N=DATA.nodes, local=/^[a-f0-9]{40}$/.test(session);
 const criterion=['记录数','归一化互信息','疑似噪声率','清洗后记录数'];
-const metric=(i,s)=>[num(N[i].rows),f(N[i].mi),pct(N[i].noise),num(N[i].final)][s];
-let page=0,step=0,sel=0,mode=0,pane=0,zoom=1,elapsed=0,speed=1,running=false,prevTime=0,raf=0;
+let page=0,step=0,sel=0,mode=0,pane=0,elapsed=0,speed=1,running=false,prevTime=0,raf=0;
 let method=3,model=0,slice=2,auditMode=0,filter=-1,presenter=false,notifyTimer;
-let job={status:'idle',events:[]},pollTimer=null;
+let pollTimer;
 const modelName=()=>model?'HistGB':'RF';
 const title=(s,meta,tools)=>`<div class="title between"><div class="row title-main"><h1>${s}</h1><div class="meta">${meta}</div></div><div class="row topactions">${tools}</div></div>`;
 const viewport=()=>document.fullscreenElement?'fit':'full';
 function renderTop(){
  $('nav').innerHTML=pages.map((v,i)=>`<button data-page="${i}" ${page===i?'class="active" aria-current="page"':''}>${I(['net','compare','layers','audit'][i])}${v}</button>`).join('');
- $('#util').innerHTML=`<button data-act="run" class="row state ${job.status==='running'?'busy':''} ${job.status==='offline'?'disconnected':''}" title="本地复现与运行状态"><i class="dot"></i>${job.status==='running'?'复现中':job.status==='done'?'查看复现结果':job.status==='offline'?'服务已断开':local?'本地已连接':'离线回放'}${I('down')}</button><i class="divider"></i>${ico('keys','keyboard','键盘快捷键和数据说明')}${ico('full',viewport(),'切换全屏')}`
+ $('#util').innerHTML=`<button data-act="run" class="row state ${busy(state.job)?'busy':''} ${!connected?'disconnected':''}"><i class="dot"></i>${!local?'离线回放':!connected?'本地未连接':busy(state.job)?'实验运行中':'本地已连接'}${I('down')}</button><i class="divider"></i>${ico('keys','keyboard','快捷键') }${ico('full',viewport(),'切换全屏')}`
 }
-function moveSel(i){sel=(i+4)%4;pane=0;drawScene();inspect()}
+function moveSel(i){
+ sel=(i+4)%4;focusNode=sel;pane=0;
+ if(record&&busy(record)){follow=false;$('.progress').outerHTML=runStrip()}
+ drawScene();inspect()
+}
 function stageHeadline(){
  if(!presenter)return '多智能体协同治理';
  return ['四个采集点，哪些记录值得保留？','一个字段为何只在节点 04 有效？','可疑比例偏高，就应该清洗吗？','修复采集错误，保留稀有样本'][step]
 }
 function drawScene(){
- let c=$('.map');if(!c)return;
+ const c=$('.map');if(!c)return;
+ const nodes=actualNodes(),n=nodes[sel];
  c.classList.toggle('tablemode',mode===1);
- c.innerHTML=`<div class="viewhead between"><h2 class="row">${I('net')}协同拓扑</h2>${seg('mode',[I('layers')+'拓扑',I('table')+'数据'],mode)}</div>`+
- (mode===0?`<div class="frame"><div class="plane ${zoom>1?'enlarged':''}" style="--zoom:${zoom};--shift:${(zoom-1)*28}%">${circuit.scene(step,sel)}
- <button title="查看协调器追问" class="hub-label" data-act="hub"><strong>协调智能体</strong><span>COORDINATOR</span></button>
- ${N.map((v,i)=>`<button class="node-label ${i===sel?'selected':''} side${i%2}" data-node="${i}" aria-pressed="${i===sel}" style="--x:${i%2?91:9}%;--y:${i>=2?77:28}%"><strong class="row"><i class="dot"></i>${node(i)}</strong><small>${metric(i,step)}${step===0||step===3?' 条':''}</small></button>`).join('')}
- </div></div><div class="bg-fade"></div>
- <div class="viewfoot between"><span class="row">${I('lock')}仅共享统计摘要</span><div class="zoom">${ico('less','minus','缩小',zoom<=.8)}<small>${Math.round(zoom*100)}%</small>${ico('more','plus','放大',zoom>=1.2)}${ico('fit','cross','适应视图')}</div></div>`:
- `<div class="gridview"><div class="rowline label"><span>节点</span>${criterion.map(t=>`<span>${t}</span>`).join('')}</div>
- ${N.map((n,i)=>`<button class="rowline ${i===sel?'active':''}" data-node="${i}"><span>${node(i)}</span>${criterion.map((_,j)=>`<span class="num ${step===j?'orange':''}">${metric(i,j)}</span>`).join('')}</button>`).join('')}
- <p>互信息衡量采集字段与标签的关联。疑似噪声率来自排除该字段、豁免稀有类后的本地复查。</p></div>`);
+ const head=`<div class="viewhead between"><h2 class="row">${I('net')}协同拓扑</h2>${seg('mode',[I('layers')+'拓扑',I('table')+'数据'],mode)}</div>`;
+ if(mode===1){
+  c.innerHTML=head+`<div class="gridview"><div class="rowline label"><span>节点</span>${criterion.map(t=>`<span>${t}</span>`).join('')}</div>
+  ${nodes.map((n,i)=>`<button class="rowline ${i===sel?'active':''}" data-node="${i}"><span>${node(i)}</span>${criterion.map((_,j)=>`<span class="num ${!record&&step===j?'orange':''}">${viewMetric(i,j)}</span>`).join('')}</button>`).join('')}
+  <p>归一化互信息衡量字段与标签的关联。${record?'当前比较字段为 '+esc(cache.feature||'待计算')+'。未生成的指标以横线标记。':'疑似噪声率来自排除可疑字段、豁免稀有类后的复查。'}</p></div>`;return
+ }
+ if(!c.querySelector('canvas')){
+  c.innerHTML=head+`<div class="stage"><canvas aria-label="四个节点和中央协调智能体"></canvas>
+  ${nodes.map((v,i)=>`<button class="marker side${i%2}" data-node="${i}"><strong>${node(i)}</strong><small></small></button>`).join('')}
+  <button class="marker core" data-act="hub">协调智能体</button><div class="telemetry"></div></div>
+  <div class="viewfoot between"><span class="row">${I('lock')}仅共享统计摘要</span><div class="shots row"><button data-act="fit">${I('expand')} 全景</button>${nodes.map((_,i)=>`<button data-node="${i}" aria-label="聚焦节点 ${id(i)}">${id(i)}</button>`).join('')}</div></div>`;
+  c.update=circuit.mount($('.stage'))
+ }
+ const j=record?0:step;
+ $$('.marker[data-node]').forEach((b,i)=>{
+  b.classList.toggle('chosen',i===sel);
+  b.querySelector('small').textContent=nodes[i].rows==null?'等待统计':viewMetric(i,j)+(j===0||j===3?' 条':'');
+ });
+ $$('.shots button').forEach((b,i)=>b.setAttribute('aria-pressed',i===focusNode+1));
+ const attrs=[['输入记录',showVal(n.rows)],['损坏记录',showVal(n.bad)],['字节守恒比',showVal(n.unit,x=>num(x)+' ×')],['疑似噪声',showVal(n.noise,pct)],['治理后记录',showVal(n.final)]];
+ $('.telemetry').innerHTML=`<div class="between"><h2>${node(sel)}</h2>${ico('fit','close','返回全景')}</div>${attrs.map(a=>pp(...a)).join('')}`;
+ c.update(sel,focusNode,record?(cache.last.phase>=3?3:0):step)
 }
 const stats=()=>`<div class="stats">${[['db','输入记录','82,332','条'],['clean','清洗后记录','76,924','条'],['shield','稀有类留存率','100%',''],['pulse','RF Macro-F1','0.5149','<span class="green">↑ 0.0312</span>']].map(([i,k,v,t],idx)=>`<div class="stat" title="${idx===3?'相较本次直接合并的 0.4837':'第 100 号实验'}"><div class="row">${I(i)}${k}</div><span class="num">${v}</span><small>${t}</small></div>`).join('')}</div>`;
 const rare=Object.entries(DATA.rare);
@@ -111,6 +128,7 @@ function facts(){
 }
 function inspect(){
  if(!$('.inspector'))return;
+ if(record)return liveInspect();
  $('.inspector').innerHTML=`<div class="row panes"><button data-pane="0" class="${pane?'':'active'}">诊断证据</button><button data-pane="1" class="${pane?'active':''}">协同日志<span>10</span></button>${ico('about','info','数据来源与指标说明')}</div>`+(pane?`<div class="stream"><div class="streamin">${DATA.calls.map((r,i)=>`<div class="entry"><div class="between"><b class="${(i<8?0:i===8?2:3)===step?'orange':''}">${String(i+1).padStart(2,'0')}　${i<8?node(i>>1):'协调器'} · ${i===9?'签发计划':i===8?'追问四个节点':i%2?'提交报告':'发起巡检'}</b><time class="muted">${f(r.seconds,2)}s</time></div><small>${r.tools.length?r.tools.length+' 次工具请求　':''}${num(r.tokens)} tokens</small></div>`).join('')}<button data-page="3" class="textbtn">查看完整执行审计 ${I('go')}</button></div></div>`:`<div class="inspectbody">${facts()}</div>`);
  $$('[data-ring]').forEach(el=>{
   const highlight=on=>{
@@ -129,11 +147,11 @@ function playback(){
  <div class="row clockbox"><time><span id="time"></span><span class="muted"> / 01:40</span></time><button class="btn" data-act="speed" title="切换播放速度">${speed}×</button>${ico('reset','reset','回到起点')}</div></div>`
 }
 function workspace(){
- return title(stageHeadline(),'UNSW-NB15 <em>/</em> SEED 100',btn('run','terminal',job.status==='running'?'复现中':'本地复现')+btn('present','screen',presenter?'退出演示':'演示模式','primary'))+
- `<section class="dashboard"><div class="card workspace"><div class="map"></div>${stats()}</div><aside class="card inspector"></aside></section>${playback()}`;
+ return title(stageHeadline(),topMeta(),toolbar())+
+ `<section class="dashboard"><div class="card workspace"><div class="map"></div>${record?liveStats():stats()}</div><aside class="card inspector"></aside></section>${record?runStrip():playback()}`;
 }
 function showTime(){
- if(page)return;
+ if(page||record||!$("#time"))return;
  $('#time').textContent=formatTime(elapsed);
  $('.seek').style.setProperty('--pc',elapsed+'%');
  $('.seek input').value=elapsed;
@@ -148,7 +166,7 @@ function seek(t,force=false){
  elapsed=Math.min(100,Math.max(0,t));
  const s=elapsed<20?0:elapsed<45?1:elapsed<75?2:3;
  if(s!==step||force){
-  step=s;sel=running&&s===3?2:defaults[s];pane=0;
+  step=s;sel=running&&s===3?2:defaults[s];pane=0;focusNode=s===0||s===1?-1:sel;
   drawScene();inspect();
   $$('.stageNames button').forEach((b,i)=>{b.classList.toggle('on',i===step);b.setAttribute('aria-pressed',i===step)});
   $('[data-act="prev"]').disabled=step===0;
@@ -160,12 +178,13 @@ function seek(t,force=false){
 function tick(now){
  if(!running)return;
  const t=elapsed+(now-prevTime)/1000*speed;prevTime=now;
- const cuts=[10,60,94];
- for(let i=0;i<cuts.length;i++)if(elapsed<cuts[i]&&t>=cuts[i])moveSel([3,0,0][i]);
+ const cuts=[3,11,31,60,87,95];
+ for(let i=0;i<cuts.length;i++)if(elapsed<cuts[i]&&t>=cuts[i]){if(i===5){focusNode=-1;drawScene()}else moveSel([0,3,3,0,0][i])}
  seek(t);
  if(elapsed>=100)pause();else raf=requestAnimationFrame(tick)
 }
 function toggle(){
+ if(record)return;
  if(running){pause();return}
  if(elapsed>=100)seek(0,true);
  running=true;prevTime=performance.now();showTime();raf=requestAnimationFrame(tick)
@@ -200,7 +219,7 @@ function compare(){
    <span class="dotplot"><i style="left:${(v-sd-.39)/.16*100}%;width:${sd*2/.16*100}%"></i></span>
    <span class="mono">${f(v)} <span>± ${f(sd)}</span></span><span class="mono">${pct(m.rare4_train_retention_mean,1)}</span></button>`
  }).join('');
- return title('实验对照','UNSW-NB15 <em>/</em> SEEDS 100–109',seg('model',['随机森林','HistGB'],model)+btn('export','download','导出数据'))+
+ return title('实验对照','归档 · UNSW-NB15 <em>/</em> SEEDS 100–109',seg('model',['随机森林','HistGB'],model)+btn('export','download','导出数据'))+
  `<div class="analysisgrid"><section class="card datapanel">
   <div class="between"><h2>十分类 Macro-F1</h2><small>10 组均值与标准差</small></div>
   <div class="scroll"><div class="whole">
@@ -226,7 +245,7 @@ function cross(){
  const item=DATA.cic[slice],bad=item.ground_truth!=='clean';
  const expl=bad?(slice===1?'只看正常流量，前向总字节的中位数仍是 64,000，参照值为 64。字节守恒比也为 1,000，两条证据都支持换算单位。':'实验将 25% 的标签翻转。本地置信学习标记了 16.32% 的记录。注入比例和检出的可疑比例是两个不同的量。'):
  (item.static_flagged?'固定规则把流量构成的变化判成了故障。':'两种方法都保留这个分片。')+'字节数与包数、平均包长相符，攻击占比本身不能证明采集数据有误。';
- return title('跨数据集验证','CICIDS-2017 <em>/</em> 9 个分片',btn('about','info','验证说明'))+
+ return title('跨数据集验证','归档 · CICIDS-2017 <em>/</em> 9 个分片',btn('about','info','验证说明'))+
  `<div class="analysisgrid cross"><div class="card datapanel">
   <div class="between"><h2>攻击占比与数据故障</h2><small>点击分片查看判断依据</small></div>
   <div class="scroll"><div class="slices"><div><span>DDoS 占比</span><span>分片编号</span><span>注入故障</span><span>固定规则</span><span>完整方案</span></div>
@@ -251,9 +270,10 @@ function cross(){
    <p>这里按无注入分片统计数据故障误报。另一次 UNSW-NB15 对照中，三组完全无故障的场景均误触发了局部去噪。</p>
   </div></div>`
 }
-const actionNames={rename_columns:'对齐三个字段名',drop_rows:'清除损坏记录',rescale:'修复单位偏差',drop_column:'移除标签泄漏字段',local_cl_clean:'局部去噪',no_op:'保留节点记录'};
+const actionNames={rename_columns:'对齐字段名',quarantine_node:'隔离节点',drop_rows:'清除损坏记录',rescale:'修复单位偏差',drop_column:'移除标签泄漏字段',local_cl_clean:'局部去噪',no_op:'保留节点记录'};
 const actionValue=s=>s.rows_removed?num(s.rows_removed)+' 条':s.factor?'× '+s.factor:s.col||'—';
 function audit(){
+ if(record)return liveAudit();
  const rows=auditMode?DATA.calls:DATA.steps;
  const targets=r=>auditMode?(r.tag.startsWith('coord')?4:+r.tag.split('_')[2]-1):r.node?+r.node.slice(-1)-1:4;
  return title('执行审计','UNSW-NB15 <em>/</em> SEED 100',btn('auditexport','download','导出记录'))+
@@ -313,52 +333,6 @@ function exportComparison(){
  const csv=['Seed,分类器,'+methods[j]+',完整方案,差值',...diff.map((v,i)=>[i+100,modelName(),f(base[i]),f(full[i]),f(v)].join(','))].join('\r\n');
  download('FlowTrace-'+modelName()+'-'+DATA.main[j].method+'.csv','\ufeff'+csv,'text/csv;charset=utf-8')
 }
-function runPanel(){
- if(!local){
-  showModal('本地复现',`<p>当前为可携带的离线版，所有图表和实验记录都可以直接查看。浏览器打开的单个网页无法启动本机 Python。</p>
-  <div class="verdict"><div class="row">${I('terminal')}双击同目录的「启动本地复现.cmd」</div><p>脚本会从本机启动实验台。打开「本地复现」即可重算第 100 号实验。</p></div><p>模型回复从已保存的文件读取。节点统计、置信学习、清洗、随机森林与 HistGB 的训练和评估均在本机执行。无需 API 密钥。</p>
-  ${btn('close','check','知道了','primary')}`);return
- }
- const states={idle:'准备就绪',running:'正在计算',done:'计算结束',stopped:'复现已停止',failed:'计算失败',offline:'本地服务已断开'};
- const last=job.events.at(-1),busy=job.status==='running';
- const result=last?.actual,labels={rows:'合并记录',rare:'稀有样本',RF:'RF Macro-F1',HistGB:'HistGB Macro-F1'};
- const runLabels=['构造场景','节点统计','协调追问','清洗合并','随机森林','HistGB'];
- const phase=last?.phase??-1;
- const progress=job.events.length?`<div class="phases">${runLabels.map((s,i)=>`<div class="${i<phase?'complete':i===phase&&busy?'current':''}"><div>${i<phase?I('check'):id(i)}</div><small>${s}</small></div>`).join('')}</div>`:'';
- const html=`<div class="between"><h3>${result?last.message:states[job.status]}</h3><span class="pill ${last?.equal?'green':''}">${last?f(last.elapsed,1)+' s':'SEED 100'}</span></div>${progress}
- ${result?'':'<p>模型回复使用归档记录。节点统计、清洗和两种分类器的训练评估在本机执行，无需 API 密钥。</p>'}
- ${job.events.length?`<div class="runsteps ${result?'brief':''}">${job.events.map((e,i)=>`<div class="row"><time>${f(e.elapsed,1)}s</time><span>${esc(e.message)}</span></div>`).join('')}</div>`:''}
- ${result?`<div class="scroll"><table><thead><tr><th>核对项目</th><th>归档</th><th>本次</th></tr></thead><tbody>${Object.keys(labels).map(k=>`<tr><td>${labels[k]}</td><td>${k==='rows'||k==='rare'?num(last.expected[k]):f(last.expected[k])}</td><td class="${result[k]===last.expected[k]?'teal':'orange'}">${k==='rows'||k==='rare'?num(result[k]):f(result[k])}</td></tr>`).join('')}</tbody></table></div>
- <div class="checklist row">${Object.entries(last.checks).map(([k,v])=>`<span class="pill ${v?'green':'orange'}">${k}${v?'一致':'有差异'}</span>`).join('')}</div>`:''}
- ${job.status==='failed'?'<p class="orange">检查启动窗口中的详细错误，并确认数据文件、依赖与提示词指纹是否匹配。</p>':''}
- ${job.status==='offline'?'<p>请重新运行启动脚本，然后访问新窗口。</p>':''}
- <div class="row">${busy?btn('stop','close','停止计算')+btn('close','layers','后台继续','primary'):job.status==='offline'?btn('close','close','关闭'):btn('start','play',result?'重新计算':'开始计算','primary')+(result?btn('savejob','download','导出核对记录'):'')}</div>`;
- if($('#modal').open&&$('#modal').dataset.kind==='run'){
-  const old=$('#modal').scrollTop;
-  $('.dialogbody').innerHTML=html;$('#modal').scrollTop=old;
-  }else showModal('本地复现',html,'run');
- const log=$('.runsteps');if(log)log.scrollTop=log.scrollHeight;
-}
-let requesting=false;
-async function contact(op='status'){
- if(!local)return;
- if(requesting){if(op!=='status')setTimeout(()=>contact(op),130);return}
- requesting=true; clearTimeout(pollTimer);
- try{
-  const r=await fetch('/'+op,{method:op==='status'?'GET':'POST',headers:{'X-Replay-Session':session},signal:AbortSignal.timeout(6000)});
-  if(!r.ok)throw Error();
-  const prev=job;
-  job=await r.json();
-  if(prev.status!==job.status||prev.events.length!==job.events.length){
-   renderTop();if(page===0&&$('.topactions [data-act="run"]'))$('.topactions [data-act="run"]').innerHTML=I('terminal')+(job.status==='running'?'复现中':'本地复现');
-   if($('#modal').open&&$('#modal').dataset.kind==='run')runPanel();
-   else if(prev.status==='running'&&job.status!=='running')toast('本地复现已结束，点击右上角查看结果')
-  }
-  if(job.status==='running')pollTimer=setTimeout(()=>contact(),900)
- }catch{
-  job.status='offline';renderTop();runPanel()
- }finally{requesting=false}
-}
 function toast(s){const e=$('#toast');clearTimeout(notifyTimer);e.textContent=s;e.classList.add('show');notifyTimer=setTimeout(()=>e.classList.remove('show'),3500)}
 function render(){
  const from=document.activeElement;
@@ -375,6 +349,7 @@ function goto(p){
  render();window.scrollTo(0,0)
 }
 function changeStage(n){
+ if(record)return moveSel(sel+(n>step?1:-1));
  pause();seek(durations[Math.max(0,Math.min(3,n))],true)
 }
 async function screen(){
@@ -386,14 +361,12 @@ function exitPresent(){
  if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
 }
 async function presentation(){
+ if(record)return screen();
  if(presenter){exitPresent();render();return}
  if(page!==0)goto(0);
- pause();presenter=true;document.body.classList.add('presenter');mode=0;zoom=1;speed=1;render();seek(0,true);
+ pause();presenter=true;document.body.classList.add('presenter');mode=0;speed=1;render();seek(0,true);
  if(!document.fullscreenElement)await screen();
  window.scrollTo(0,0);toggle()
-}
-function updateZoom(v){
- zoom=Math.max(.8,Math.min(1.2,Math.round(v*10)/10));drawScene()
 }
 function showAudit(i){
  const r=auditMode?DATA.calls[i]:DATA.steps[i];
@@ -401,19 +374,22 @@ function showAudit(i){
  else showModal(actionNames[r.action],pp('对象',r.node||'全部节点')+pp('动作',r.action)+'<p>'+esc(r.evidence)+'</p>'+raw(r,'查看执行记录'))
 }
 function keys(){
- showModal('快捷键',`<div>${[['播放或暂停','Space'],['前后阶段 / 方法 / 分片','←　→'],['切换节点','↑　↓'],['跳转至回放阶段','1 — 4'],['演示模式','P'],['切换全屏','F'],['退出对话框或演示','Esc']].map(v=>pp(v[0],v[1])).join('')}</div><p>演示模式按讲稿节奏自动切换阶段和节点。点击节点会暂停，按空格继续。</p><button data-act="about" class="textbtn">数据来源与指标说明 ${I('go')}</button>`)
+ showModal('快捷键',`<div>${[['播放或暂停','Space'],['前后阶段 / 方法 / 分片','←　→'],['切换节点','↑　↓'],['回放跳阶段 / 实验选节点','1 — 4'],['演示模式','P'],['切换全屏','F'],['返回全景 / 退出演示','Esc']].map(v=>pp(v[0],v[1])).join('')}</div><p>演示模式按讲稿节奏自动切换阶段和节点。点击节点会暂停，按空格继续。</p><button data-act="about" class="textbtn">数据来源与指标说明 ${I('go')}</button>`)
 }
 const actions={
- run:runPanel,start:()=>contact('run'),stop:()=>contact('stop'),
- savejob:()=>download('FlowTrace-seed100.json',JSON.stringify(job,null,2),'application/json'),
+ run:runPanel,start:()=>contact('run',{mode:$('#provider').value,seed:+$('#scenario').value}),stop:()=>contact('stop',{id:record.id}),
+ archive:()=>setRecord(null),active:()=>setRecord(state.job),history:()=>contact('history'),
+ follow:()=>{follow=!follow;refreshRun(record)},
+ nodeinfo:nodeInfo,jobinfo:()=>showModal('实验详情',jobReport()+operationList()),
+ savejob:()=>download('FlowTrace-'+record.id+'.json',JSON.stringify(record,null,2),'application/json'),
  present:presentation,play:toggle,reset:()=>changeStage(0),next:()=>changeStage(step+1),prev:()=>changeStage(step-1),
  speed:()=>{speed=({1:1.5,1.5:2,2:.5,.5:1})[speed];$('[data-act="speed"]').textContent=speed+'×'},
  nextNode:()=>{pause();moveSel(sel+1)},backNode:()=>{pause();moveSel(sel-1)},
- more:()=>updateZoom(zoom+.1),less:()=>updateZoom(zoom-.1),fit:()=>updateZoom(1),
+ fit:()=>{pause();focusNode=-1;if(busy(record)){follow=false;$('.progress').outerHTML=runStrip()}drawScene()},
  full:screen,keys,about,evidence,pairs:()=>pairs(-1),export:exportComparison,
  auditexport:()=>download('FlowTrace-'+(auditMode?'calls':'actions')+'.json',JSON.stringify((auditMode?DATA.calls:DATA.steps).filter(r=>filter===-1||(auditMode?(r.tag.startsWith('coord')?4:+r.tag.split('_')[2]-1):r.node?+r.node.slice(-1)-1:4)===filter),null,2),'application/json'),
  close:()=>$('#modal').close(),
- hub:()=>showModal('协调智能体',`<p>综合四个节点的统计摘要，判断哪些差异需要修复。协调器只签发计划，本地 Python 在校验后执行。</p>${pp('当前阶段',stages[step])}${pp('四节点追问','1 轮 / 4 个请求')}${pp('计划包含','7 项操作')}${raw(DATA.query,'查看追问参数')}`),
+ hub:()=>record?actions.jobinfo():showModal('协调智能体',`<p>综合四个节点的统计摘要，判断哪些差异需要修复。协调器只签发计划，本地 Python 在校验后执行。</p>${pp('当前阶段',stages[step])}${pp('四节点追问','1 轮 / 4 个请求')}${pp('计划包含','7 项操作')}${raw(DATA.query,'查看追问参数')}`),
  slprev:()=>{slice=(slice+8)%9;render()},slnext:()=>{slice=(slice+1)%9;render()},
  slicedata:()=>showModal('分片 '+id(slice),'<pre>'+esc(JSON.stringify(DATA.cic[slice],null,2))+'</pre>')
 };
@@ -421,12 +397,13 @@ document.addEventListener('click',e=>{
  const b=e.target.closest('button,[data-node],[data-act]');
  if(!b)return;
  const d=b.dataset;
+ if('record'in d)return loadRecord(+d.record);
  if('page'in d)return goto(+d.page);
  if('act'in d)return actions[d.act]?.();
- if('node'in d){pause();moveSel(+d.node);return}
+ if('node'in d){if(mode===1)mode=0;pause();moveSel(+d.node);return}
  if('step'in d)return changeStage(+d.step);
  if('pane'in d){pane=+d.pane;inspect();return}
- if('mode'in d){mode=+d.mode;drawScene();return}
+ if('mode'in d){pause();mode=+d.mode;drawScene();return}
  if('pair'in d)return pairs(+d.pair);
  if('auditrow'in d)return showAudit(+d.auditrow);
  if('model'in d)model=+d.model;
@@ -442,12 +419,13 @@ document.addEventListener('change',e=>{if(e.target.id==='filter'){filter=+e.targ
 document.addEventListener('keydown',e=>{
  if($('#modal').open||e.ctrlKey||e.altKey||e.metaKey||e.target.matches('select'))return;
  const k=e.key.toLowerCase();
+ if(k==='escape'&&focusNode>=0&&page===0)return actions.fit();
  if(k==='escape'&&presenter){exitPresent();render();return}
  if(k==='f')return screen();
  if(k==='p')return presentation();
  if(k==='?')return keys();
- if(k===' '&&page===0){e.preventDefault();toggle();return}
- if(page===0&&/^[1-4]$/.test(k))return changeStage(+k-1);
+ if(k===' '&&page===0&&!record){e.preventDefault();toggle();return}
+ if(page===0&&/^[1-4]$/.test(k))return record?moveSel(+k-1):changeStage(+k-1);
  if(page===0&&(k==='arrowup'||k==='arrowdown')){e.preventDefault();pause();moveSel(sel+(k==='arrowup'?-1:1));return}
  if(k==='arrowleft'||k==='arrowright'){
   if(e.target.matches('input')&&e.target.matches(':focus-visible'))return;

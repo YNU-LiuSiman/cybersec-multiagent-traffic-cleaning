@@ -28,3 +28,8 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
+
+# Local experiment summaries and model credentials
+.flowtrace/
+*nvida*api*.txt
+*deepseek*api*.txt
