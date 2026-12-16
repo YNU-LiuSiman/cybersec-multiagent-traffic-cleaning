@@ -42,7 +42,7 @@ def snapshot():
     calls = [dict(tag=r["tag"], tools=[f["function"]["name"] for f in r["response_tool_calls"] or []],
                   tokens=r["usage"]["total_tokens"], seconds=r["latency_s"]) for r in logs]
     assert sum(n["final"] for n in nodes) == audit["merged_rows"]
-    return dict(nodes=nodes, calls=calls, steps=audit["steps"], meta=ref["llm_meta"],
+    return dict(trace=json.loads(read(HERE / "demo.json")), nodes=nodes, calls=calls, steps=audit["steps"], meta=ref["llm_meta"],
                 rare={k: hist["global_class_counts"][k] for k in plan["globally_rare_classes"]},
                 down=ref["downstream"], main=table("main_table.csv"), metrics=table("per_seed_metrics.csv"),
                 control=table("control_plane.csv"), query=[json.loads(f["function"]["arguments"]) for f in logs[8]["response_tool_calls"]],
@@ -51,7 +51,7 @@ def snapshot():
 
 def build():
     html = read(HERE / "index.html")
-    for target in ("style.css", "topology.js", "live.js", "app.js"):
+    for target in ("style.css", "topology.js", "live.js", "process.js", "app.js"):
         html = html.replace("<!--" + target + "-->", read(HERE / target))
     payload = json.dumps(snapshot(), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     return html.replace("<!--data-->", payload.replace("<", "\\u003c"))

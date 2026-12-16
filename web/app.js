@@ -34,8 +34,8 @@ const id=i=>'0'+(i+1), node=i=>'节点 '+id(i),formatTime=s=>Math.floor(s/60).to
 const seg=(key,labels,choice)=>`<div class="seg">${labels.map((v,i)=>`<button data-${key}="${i}" class="${i===choice?'active':''}" aria-pressed="${i===choice}">${v}</button>`).join('')}</div>`;
 const pp=(k,v)=>`<div class="pair between"><span>${k}</span><strong>${v}</strong></div>`;
 const raw=(d,label='查看原始统计')=>`<details><summary>${label}</summary><pre>${esc(JSON.stringify(d,null,2))}</pre></details>`;
-const pages=['协同工作台','实验对照','跨集验证','执行审计'], stages=['节点巡检','跨节点对比','协调器追问','执行与复核'];
-const durations=[0,20,45,75,100], defaults=[0,3,3,0], N=DATA.nodes, local=/^[a-f0-9]{40}$/.test(session);
+const pages=['协同工作台','实验对照','跨集验证','执行审计'];
+const N=DATA.nodes, local=/^[a-f0-9]{40}$/.test(session);
 const criterion=['记录数','归一化互信息','疑似噪声率','清洗后记录数'];
 let page=0,step=0,sel=0,mode=0,pane=0,elapsed=0,speed=1,running=false,prevTime=0,raf=0;
 let method=3,model=0,slice=2,auditMode=0,filter=-1,presenter=false,notifyTimer;
@@ -48,13 +48,12 @@ function renderTop(){
  $('#util').innerHTML=`<button data-act="run" class="row state ${busy(state.job)?'busy':''} ${!connected?'disconnected':''}"><i class="dot"></i>${!local?'离线回放':!connected?'本地未连接':busy(state.job)?'实验运行中':'本地已连接'}${I('down')}</button><i class="divider"></i>${ico('keys','keyboard','快捷键') }${ico('full',viewport(),'切换全屏')}`
 }
 function moveSel(i){
- sel=(i+4)%4;focusNode=sel;pane=0;
+ sel=(i+4)%4;focusNode=sel;pane=hasTrace()?1:0;
  if(record&&busy(record)){follow=false;$('.progress').outerHTML=runStrip()}
  drawScene();inspect()
 }
 function stageHeadline(){
- if(!presenter)return '多智能体协同治理';
- return ['四个采集点，哪些记录值得保留？','一个字段为何只在节点 04 有效？','可疑比例偏高，就应该清洗吗？','修复采集错误，保留稀有样本'][step]
+ return presenter?panelTitles[step]:'多智能体协同治理'
 }
 function drawScene(){
  const c=$('.map');if(!c)return;
@@ -67,23 +66,22 @@ function drawScene(){
   <p>归一化互信息衡量字段与标签的关联。${record?'当前比较字段为 '+esc(cache.feature||'待计算')+'。未生成的指标以横线标记。':'疑似噪声率来自排除可疑字段、豁免稀有类后的复查。'}</p></div>`;return
  }
  if(!c.querySelector('canvas')){
-  c.innerHTML=head+`<div class="stage"><canvas aria-label="四个节点和中央协调智能体"></canvas>
+  c.innerHTML=head+`<div class="stage"><canvas aria-label="四个节点、协调智能体与 Python 执行器"></canvas>
   ${nodes.map((v,i)=>`<button class="marker side${i%2}" data-node="${i}"><strong>${node(i)}</strong><small></small></button>`).join('')}
-  <button class="marker core" data-act="hub">协调智能体</button><div class="telemetry"></div></div>
-  <div class="viewfoot between"><span class="row">${I('lock')}仅共享统计摘要</span><div class="shots row"><button data-act="fit">${I('expand')} 全景</button>${nodes.map((_,i)=>`<button data-node="${i}" aria-label="聚焦节点 ${id(i)}">${id(i)}</button>`).join('')}</div></div>`;
+  <button class="marker core" data-act="hub"><strong>协调智能体</strong><small></small></button>
+  <button class="marker engine" data-act="engine"><strong>执行器</strong><small></small></button><div class="telemetry"></div></div>
+  <div class="viewfoot between"><span class="row">${I('lock')}仅共享统计摘要</span><div class="shots row"><button data-act="fit">${I('expand')} 全景</button>${nodes.map((_,i)=>`<button data-node="${i}" aria-label="聚焦节点 ${id(i)}">${id(i)}</button>`).join('')}<button data-act="hub">协调</button><button data-act="engine">执行</button></div></div>`;
   c.update=circuit.mount($('.stage'))
  }
- const j=record?0:step;
- $$('.marker[data-node]').forEach((b,i)=>{
-  b.classList.toggle('chosen',i===sel);
-  b.querySelector('small').textContent=nodes[i].rows==null?'等待统计':viewMetric(i,j)+(j===0||j===3?' 条':'');
+ $$('.marker').forEach((b,i)=>{
+  b.classList.toggle('chosen',flow.active.includes(i));
+  b.querySelector('small').textContent=hasTrace()?statusText(i):i<4?showVal(nodes[i].rows)+' 条':i===4?'协调端':'Python';
  });
  $$('.shots button').forEach((b,i)=>b.setAttribute('aria-pressed',i===focusNode+1));
- const attrs=[['输入记录',showVal(n.rows)],['损坏记录',showVal(n.bad)],['字节守恒比',showVal(n.unit,x=>num(x)+' ×')],['疑似噪声',showVal(n.noise,pct)],['治理后记录',showVal(n.final)]];
- $('.telemetry').innerHTML=`<div class="between"><h2>${node(sel)}</h2>${ico('fit','close','返回全景')}</div>${attrs.map(a=>pp(...a)).join('')}`;
- c.update(sel,focusNode,record?(cache.last.phase>=3?3:0):step)
+ const attrs=focusNode>=4?roleInfo(focusNode):nodeTelemetry(sel);
+ $('.telemetry').innerHTML=`<div class="between"><h2>${focusNode===4?'协调智能体':focusNode===5?'Python 执行器':node(sel)}</h2>${ico('fit','close','返回全景')}</div>${attrs.map(a=>pp(...a)).join('')}`;
+ c.update(focusNode,focusNode,flow)
 }
-const stats=()=>`<div class="stats">${[['db','输入记录','82,332','条'],['clean','清洗后记录','76,924','条'],['shield','稀有类留存率','100%',''],['pulse','RF Macro-F1','0.5149','<span class="green">↑ 0.0312</span>']].map(([i,k,v,t],idx)=>`<div class="stat" title="${idx===3?'相较本次直接合并的 0.4837':'第 100 号实验'}"><div class="row">${I(i)}${k}</div><span class="num">${v}</span><small>${t}</small></div>`).join('')}</div>`;
 const rare=Object.entries(DATA.rare);
 function donut(){
  let sum=0;
@@ -97,6 +95,7 @@ function chart(vals,fmt,highlight=sel){
  return `<div class="bars">${vals.map((v,i)=>`<button class="hbar ${highlight===i?'selected':''}" data-node="${i}"><span>${node(i)}</span><span class="track"><b style="width:${v/Math.max(...vals)*100}%"></b></span><span class="num">${fmt(v)}</span></button>`).join('')}</div>`
 }
 function facts(){
+ const step=[0,0,1,2,2,3,3][flow.stage];
  let i=sel,n=N[i],tag,summary,heading,figure,decision,why;
  if(step===0){
  [tag,summary,heading,figure,decision,why]=[
@@ -126,10 +125,7 @@ function facts(){
  <div class="verdict"><div class="row">${I(step===3?'check':'spark')}${decision}</div><p>${why}</p></div>
  <button class="textbtn" data-act="evidence"><span class="row">${I('audit')}查看${['巡检摘要','对比依据','追问记录','执行记录'][step]}</span>${I('go')}</button>`
 }
-function inspect(){
- if(!$('.inspector'))return;
- if(record)return liveInspect();
- $('.inspector').innerHTML=`<div class="row panes"><button data-pane="0" class="${pane?'':'active'}">诊断证据</button><button data-pane="1" class="${pane?'active':''}">协同日志<span>10</span></button>${ico('about','info','数据来源与指标说明')}</div>`+(pane?`<div class="stream"><div class="streamin">${DATA.calls.map((r,i)=>`<div class="entry"><div class="between"><b class="${(i<8?0:i===8?2:3)===step?'orange':''}">${String(i+1).padStart(2,'0')}　${i<8?node(i>>1):'协调器'} · ${i===9?'签发计划':i===8?'追问四个节点':i%2?'提交报告':'发起巡检'}</b><time class="muted">${f(r.seconds,2)}s</time></div><small>${r.tools.length?r.tools.length+' 次工具请求　':''}${num(r.tokens)} tokens</small></div>`).join('')}<button data-page="3" class="textbtn">查看完整执行审计 ${I('go')}</button></div></div>`:`<div class="inspectbody">${facts()}</div>`);
+function bindDonut(){
  $$('[data-ring]').forEach(el=>{
   const highlight=on=>{
     const i=+el.dataset.ring;
@@ -141,17 +137,17 @@ function inspect(){
  })
 }
 function playback(){
- return `<div class="card player"><div class="row transport">${ico('prev','prev','上一阶段',step===0)}<button class="play" data-act="play" aria-label="播放"></button>${ico('next','next','下一阶段',step===3)}</div>
- <div class="timearea"><div class="stageNames">${stages.map((s,i)=>`<button class="${i===step?'on':''}" data-step="${i}"><span class="num">${id(i)}</span>${s}</button>`).join('')}</div>
- <div class="seek"><div class="line"></div>${durations.slice(1,-1).map(t=>`<i style="left:${t}%"></i>`).join('')}<input type="range" min="0" max="100" step=".1" aria-label="回放时间（秒）"></div></div>
+ return `<div class="card player"><div class="row transport">${ico('prev','prev','上一阶段',step===0)}<button class="play" data-act="play" aria-label="播放"></button>${ico('next','next','下一阶段',step===6)}</div>
+ <div class="timearea"><div class="stageNames">${stages.map((s,i)=>durations[i]==null?'':`<button class="${i===step?'on':''}" data-step="${i}"><span class="num">${id(i)}</span>${s}</button>`).join('')}</div>
+ <div class="seek"><div class="line"></div>${durations.filter(t=>t>0).map(t=>`<i style="left:${t}%"></i>`).join('')}<input type="range" min="0" max="100" step=".1" aria-label="回放时间（秒）"></div></div>
  <div class="row clockbox"><time><span id="time"></span><span class="muted"> / 01:40</span></time><button class="btn" data-act="speed" title="切换播放速度">${speed}×</button>${ico('reset','reset','回到起点')}</div></div>`
 }
 function workspace(){
  return title(stageHeadline(),topMeta(),toolbar())+
- `<section class="dashboard"><div class="card workspace"><div class="map"></div>${record?liveStats():stats()}</div><aside class="card inspector"></aside></section>${record?runStrip():playback()}`;
+ `<section class="dashboard"><div class="card workspace"><div class="map"></div>${record&&!hasTrace()&&!busy(record)?liveStats():processBanner()}</div><aside class="card inspector"></aside></section>${reviewing()?playback():runStrip()}`;
 }
 function showTime(){
- if(page||record||!$("#time"))return;
+ if(page||!reviewing()||!$("#time"))return;
  $('#time').textContent=formatTime(elapsed);
  $('.seek').style.setProperty('--pc',elapsed+'%');
  $('.seek input').value=elapsed;
@@ -163,14 +159,17 @@ function showTime(){
 }
 function pause(){running=false;cancelAnimationFrame(raf);showTime()}
 function seek(t,force=false){
+ if(!reviewing())return;
  elapsed=Math.min(100,Math.max(0,t));
- const s=elapsed<20?0:elapsed<45?1:elapsed<75?2:3;
- if(s!==step||force){
-  step=s;sel=running&&s===3?2:defaults[s];pane=0;focusNode=s===0||s===1?-1:sel;
+ const idx=Math.max(0,story.findLastIndex(c=>c.at<=elapsed+.00001));
+ if(idx!==cursor||force){
+  cursor=idx;
+  updateFlow(true);
   drawScene();inspect();
-  $$('.stageNames button').forEach((b,i)=>{b.classList.toggle('on',i===step);b.setAttribute('aria-pressed',i===step)});
-  $('[data-act="prev"]').disabled=step===0;
-  $('[data-act="next"]').disabled=step===3;
+  $('.stats').outerHTML=processBanner();
+  $$('.stageNames button').forEach(b=>{const on=+b.dataset.step===step;b.classList.toggle('on',on);b.setAttribute('aria-pressed',on)});
+  $('[data-act="prev"]').disabled=!durations.slice(0,step).some(x=>x!=null);
+  $('[data-act="next"]').disabled=!durations.slice(step+1).some(x=>x!=null);
   $('h1').textContent=stageHeadline()
  }
  showTime()
@@ -178,13 +177,12 @@ function seek(t,force=false){
 function tick(now){
  if(!running)return;
  const t=elapsed+(now-prevTime)/1000*speed;prevTime=now;
- const cuts=[3,11,31,60,87,95];
- for(let i=0;i<cuts.length;i++)if(elapsed<cuts[i]&&t>=cuts[i]){if(i===5){focusNode=-1;drawScene()}else moveSel([0,3,3,0,0][i])}
  seek(t);
  if(elapsed>=100)pause();else raf=requestAnimationFrame(tick)
 }
 function toggle(){
- if(record)return;
+ if(!reviewing())return;
+ if(!running&&(pane!==0||mode!==0)){pane=mode=0;seek(elapsed,true)}
  if(running){pause();return}
  if(elapsed>=100)seek(0,true);
  running=true;prevTime=performance.now();showTime();raf=requestAnimationFrame(tick)
@@ -297,7 +295,7 @@ function showModal(t,body,kind=''){
  if(!el.open)el.showModal();el.scrollTop=0;
 }
 function about(){
- showModal('数据来源与指标说明',`<h3>四个模拟节点，按决策阶段回放</h3><p>UNSW-NB15 训练集被切分成四个逻辑节点。模型接收统计摘要，Python 在本地计算并执行清洗。工作台使用第 100 号实验记录，底部指标是这一次的最终结果。100 秒为讲解节奏，连线表示信息方向。</p>
+ showModal('数据来源与指标说明',`<h3>四个模拟节点，按决策阶段回放</h3><p>UNSW-NB15 训练集被切分成四个逻辑节点。模型接收统计摘要，Python 在本地计算并执行清洗。默认演示来自第 100 号实验的本地复现。100 秒为讲解节奏。蓝色表示上报或回传，橙色表示追问，绿色表示下发计划。模型给出计划，Python 执行器复核并执行。</p>
  <h3>十组故障对照</h3><p>第 100–109 号实验分别训练两种分类器。十分类 Macro-F1 对各类别等权平均。稀有类留存率统计训练样本，召回率则看测试集上实际识别出的四类攻击。单位错误精确率衡量被要求换算单位的字段中真正有错的比例。</p>
  <h3>跨数据集验证</h3><p>CICIDS-2017 沿用同一提示词，在分片 02 和 05 分别注入单位错误和标签错误，另外七个分片保留原有差异。数据质量误报和检测攻击的误报需分开解读。</p>
  <h3>来源文件</h3><pre>results/sample_run/
@@ -311,6 +309,7 @@ results/tables/
   cicids_demo.json</pre>`)
 }
 function evidence(){
+ const step=[0,0,1,2,2,3,3][flow.stage];
  const n=N[sel];
  const s=[
   pp('巡检记录数',num(n.rows))+pp('损坏记录',n.bad+' 条')+pp('接收字节守恒比',num(n.unit)+' ×')+pp('正常流量接收字节中位数',num(n.median))+raw({schema:n.schema,...(sel===0?{rare_classes:DATA.rare}:{})}),
@@ -318,7 +317,7 @@ function evidence(){
   pp('工具','confident_learning')+pp('疑似噪声率',pct(n.noise))+'<p>四个节点排除同一采集字段、豁免相同的四类稀有攻击后重新计算。记录中的比例是估计值。</p>'+raw(DATA.query[sel],'核对工具请求'),
   DATA.steps.filter(x=>!x.node||x.node===n.id).map(x=>pp(actionNames[x.action],actionValue(x))+raw(x,'查看该项操作及依据')).join('')
  ][step];
- showModal(node(sel)+' · '+stages[step],s)
+ showModal(node(sel)+' · '+stages[flow.stage],s)
 }
 function download(name,text,type){
  const url=URL.createObjectURL(new Blob([text],{type})),a=document.createElement('a');
@@ -349,8 +348,11 @@ function goto(p){
  render();window.scrollTo(0,0)
 }
 function changeStage(n){
- if(record)return moveSel(sel+(n>step?1:-1));
- pause();seek(durations[Math.max(0,Math.min(3,n))],true)
+ if(!reviewing())return moveSel(sel+(n>step?1:-1));
+ pause();mode=pane=0;
+ const dir=n>=step?1:-1;
+ while(n>=0&&n<7&&durations[n]==null)n+=dir;
+ if(n>=0&&n<7)seek(durations[n],true)
 }
 async function screen(){
  try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}
@@ -364,7 +366,7 @@ async function presentation(){
  if(record)return screen();
  if(presenter){exitPresent();render();return}
  if(page!==0)goto(0);
- pause();presenter=true;document.body.classList.add('presenter');mode=0;speed=1;render();seek(0,true);
+ pause();pane=0;presenter=true;document.body.classList.add('presenter');mode=0;speed=1;render();seek(0,true);
  if(!document.fullscreenElement)await screen();
  window.scrollTo(0,0);toggle()
 }
@@ -374,7 +376,7 @@ function showAudit(i){
  else showModal(actionNames[r.action],pp('对象',r.node||'全部节点')+pp('动作',r.action)+'<p>'+esc(r.evidence)+'</p>'+raw(r,'查看执行记录'))
 }
 function keys(){
- showModal('快捷键',`<div>${[['播放或暂停','Space'],['前后阶段 / 方法 / 分片','←　→'],['切换节点','↑　↓'],['回放跳阶段 / 实验选节点','1 — 4'],['演示模式','P'],['切换全屏','F'],['返回全景 / 退出演示','Esc']].map(v=>pp(v[0],v[1])).join('')}</div><p>演示模式按讲稿节奏自动切换阶段和节点。点击节点会暂停，按空格继续。</p><button data-act="about" class="textbtn">数据来源与指标说明 ${I('go')}</button>`)
+ showModal('快捷键',`<div>${[['播放或暂停','Space'],['前后阶段 / 方法 / 分片','←　→'],['切换节点','↑　↓'],['回放阶段 / 实验节点','1–7 / 1–4'],['演示模式','P'],['切换全屏','F'],['返回全景 / 退出演示','Esc']].map(v=>pp(v[0],v[1])).join('')}</div><p>演示模式按讲稿节奏自动切换阶段和节点。点击节点会暂停，按空格继续。</p><button data-act="about" class="textbtn">数据来源与指标说明 ${I('go')}</button>`)
 }
 const actions={
  run:runPanel,start:()=>contact('run',{mode:$('#provider').value,seed:+$('#scenario').value}),stop:()=>contact('stop',{id:record.id}),
@@ -385,11 +387,14 @@ const actions={
  present:presentation,play:toggle,reset:()=>changeStage(0),next:()=>changeStage(step+1),prev:()=>changeStage(step-1),
  speed:()=>{speed=({1:1.5,1.5:2,2:.5,.5:1})[speed];$('[data-act="speed"]').textContent=speed+'×'},
  nextNode:()=>{pause();moveSel(sel+1)},backNode:()=>{pause();moveSel(sel-1)},
- fit:()=>{pause();focusNode=-1;if(busy(record)){follow=false;$('.progress').outerHTML=runStrip()}drawScene()},
+ fit:()=>{pause();focusNode=-1;pane=0;inspect();if(busy(record)){follow=false;$('.progress').outerHTML=runStrip()}drawScene()},
  full:screen,keys,about,evidence,pairs:()=>pairs(-1),export:exportComparison,
  auditexport:()=>download('FlowTrace-'+(auditMode?'calls':'actions')+'.json',JSON.stringify((auditMode?DATA.calls:DATA.steps).filter(r=>filter===-1||(auditMode?(r.tag.startsWith('coord')?4:+r.tag.split('_')[2]-1):r.node?+r.node.slice(-1)-1:4)===filter),null,2),'application/json'),
  close:()=>$('#modal').close(),
- hub:()=>record?actions.jobinfo():showModal('协调智能体',`<p>综合四个节点的统计摘要，判断哪些差异需要修复。协调器只签发计划，本地 Python 在校验后执行。</p>${pp('当前阶段',stages[step])}${pp('四节点追问','1 轮 / 4 个请求')}${pp('计划包含','7 项操作')}${raw(DATA.query,'查看追问参数')}`),
+ hub:()=>focusRole(4),engine:()=>focusRole(5),
+ sync:()=>{stopBuffer();liveAt=record.events.length-1;refreshRun(record)},
+ review:()=>{pause();stopBuffer();review=true;pane=mode=elapsed=0;chapters();updateFlow(true);render();toggle()},
+ returnRun:()=>setRecord(record),
  slprev:()=>{slice=(slice+8)%9;render()},slnext:()=>{slice=(slice+1)%9;render()},
  slicedata:()=>showModal('分片 '+id(slice),'<pre>'+esc(JSON.stringify(DATA.cic[slice],null,2))+'</pre>')
 };
@@ -397,11 +402,16 @@ document.addEventListener('click',e=>{
  const b=e.target.closest('button,[data-node],[data-act]');
  if(!b)return;
  const d=b.dataset;
+ if('event'in d)return eventModal(+d.event);
+ if('outcome'in d){
+  const x=(record?cache.steps:DATA.steps)[+d.outcome];
+  return showModal(actionLabel(x.action),pp('执行对象',targetName(x.node))+'<p>'+esc(x.evidence)+'</p>'+raw(x,'执行结果'))
+ }
  if('record'in d)return loadRecord(+d.record);
  if('page'in d)return goto(+d.page);
  if('act'in d)return actions[d.act]?.();
  if('node'in d){if(mode===1)mode=0;pause();moveSel(+d.node);return}
- if('step'in d)return changeStage(+d.step);
+ if('step'in d){pause();mode=pane=0;seek(durations[+d.step],true);return}
  if('pane'in d){pane=+d.pane;inspect();return}
  if('mode'in d){pause();mode=+d.mode;drawScene();return}
  if('pair'in d)return pairs(+d.pair);
@@ -424,8 +434,8 @@ document.addEventListener('keydown',e=>{
  if(k==='f')return screen();
  if(k==='p')return presentation();
  if(k==='?')return keys();
- if(k===' '&&page===0&&!record){e.preventDefault();toggle();return}
- if(page===0&&/^[1-4]$/.test(k))return record?moveSel(+k-1):changeStage(+k-1);
+ if(k===' '&&page===0&&reviewing()){e.preventDefault();toggle();return}
+ if(page===0&&/^[1-7]$/.test(k)){if(reviewing())return changeStage(+k-1);if(+k<=4)return moveSel(+k-1)}
  if(page===0&&(k==='arrowup'||k==='arrowdown')){e.preventDefault();pause();moveSel(sel+(k==='arrowup'?-1:1));return}
  if(k==='arrowleft'||k==='arrowright'){
   if(e.target.matches('input')&&e.target.matches(':focus-visible'))return;
@@ -445,5 +455,5 @@ $('#modal').addEventListener('click',e=>{
  const r=e.target.getBoundingClientRect();
  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)e.target.close()
 });
-render();
+chapters();updateFlow();render();
 if(local)contact();

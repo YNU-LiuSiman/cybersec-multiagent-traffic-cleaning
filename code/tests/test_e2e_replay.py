@@ -34,7 +34,18 @@ def test_seed100_e2e_replay_matches_golden_plan_and_cleans_data(monkeypatch, tmp
     _sc, cleaned_nodes, _infra_reports, sandboxes = run_benchmark.prepare_scenario_sandboxes(seed=100, clean_control=False)
 
     client = ReplayLLMClient(FIXTURES_DIR / "Ours-Full.jsonl")
-    mas_out = run_full_mas(sandboxes, client, label_filter="Normal", max_coord_rounds=3)
+    trace = []
+
+    def observe(kind, **fields):
+        trace.append((kind, fields.get("node"), fields.get("action")))
+
+    mas_out = run_full_mas(sandboxes, client, label_filter="Normal", max_coord_rounds=3, on_event=observe)
+    expected = [(kind, nid) for nid in sorted(sandboxes) for kind in ("diagnose", "report")]
+    expected += [("upload", None), ("compare", None)]
+    expected += [(kind, q["node"]) for q in mas_out["query_log"] for kind in ("query", "reply")]
+    expected.append(("validate", None))
+    assert [(kind, nid) for kind, nid, _ in trace] == expected
+    assert len(mas_out["query_log"]) == 4
 
     assert not mas_out["plan"].get("validation_failed")
     assert mas_out["coord_query_rounds"] == 1
@@ -45,7 +56,12 @@ def test_seed100_e2e_replay_matches_golden_plan_and_cleans_data(monkeypatch, tmp
     assert sorted(mas_out["plan"]["globally_rare_classes"]) == sorted(golden_plan["globally_rare_classes"])
     assert _normalize_actions(mas_out["plan"]["actions"]) == _normalize_actions(golden_plan["actions"])
 
-    merged, audit = execute_remediation_plan(cleaned_nodes, mas_out["plan"])
+    trace.clear()
+    merged, audit = execute_remediation_plan(cleaned_nodes, mas_out["plan"], on_event=observe)
+    assert [kind for kind, *_ in trace] == ["accepted"] + ["apply", "applied"] * 7 + ["merge"]
+    assert [(nid, action) for kind, nid, action in trace if kind == "apply"] == [
+        (step.get("node"), step["action"]) for step in audit["steps"]
+    ]
 
     # Shortcut column dropped globally, corrupted rows removed from node_3, Rare-4 preserved on node_1.
     assert "collector_tag_score" not in merged.columns

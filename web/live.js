@@ -10,8 +10,9 @@ const viewMetric=(i,j)=>{
 };
 const modeText=r=>modeLabel[r.mode]+' · '+r.seed;
 const targetName=n=>n?node(+n.slice(-1)-1):'全局';
-const topMeta=()=>record?`UNSW-NB15 <em>/</em> ${modeText(record)}`:'UNSW-NB15 <em>/</em> 归档回放 · 100';
+const topMeta=()=>review?'实验回看 · '+modeText(record):record?`UNSW-NB15 <em>/</em> ${modeText(record)}`:'UNSW-NB15 <em>/</em> 归档回放 · 100';
 function toolbar(){
+ if(review)return btn('returnRun','reset','返回本次结果','primary');
  if(presenter)return btn('present','screen','退出演示','primary');
  return (record?btn('archive','reset','归档回放'):btn('present','screen','演示模式'))+
  (local?btn('history','clock','实验记录'):'')+
@@ -80,7 +81,7 @@ function runStrip(){
  const info=record.status==='stopped'?'任务已中止':last.message||'等待工作进程';
  return `<div class="card player progress"><div class="runtext"><div class="row"><b class="${record.status==='error'?'red':'orange'}">${statusLabel[record.status]}</b><strong>${last.node?targetName(last.node)+' · ':''}${esc(info)}</strong></div>
  <small>${esc(record.model||modeLabel[record.mode])}　·　${calls.length} 次模型调用　·　<span class="runtime">${showVal(last.elapsed,x=>f(x,1))}</span> s ${record.unsaved?'　保存失败，请导出':''}</small></div>
- ${busy(record)?stagesLive():''}<div class="row">${busy(record)?btn('follow','cross',follow?'镜头跟随中':'跟随运行',follow?'primary':'')+btn('stop','close','停止实验'):btn('jobinfo','audit','查看结果')+btn('savejob','download','导出')}</div></div>`
+ ${busy(record)?stagesLive():''}<div class="row">${busy(record)?btn('follow','cross',follow?'镜头跟随中':'跟随运行',follow?'primary':'')+btn('stop','close','停止实验'):(record.status==='done'&&hasTrace()?btn('review','play','回看过程','primary'):'')+btn('jobinfo','audit','查看结果')+btn('savejob','download','导出')}</div></div>`
 }
 function comparison(){
  const {input,rows,original,rare,scores}=cache;
@@ -128,26 +129,19 @@ function runPanel(){
  };
  $('#provider').onchange=update;update()
 }
-function followCamera(){
- const e=cache.last;
- if(e.summary)return;
- const next=e.node?+e.node.slice(-1)-1:-1;
- if(next!==-1)sel=next;
- focusNode=next;
-}
 function setRecord(r){
  $('#modal').close();pause();if(presenter)exitPresent();
- record=r;cache=r?summarize(r):{};page=mode=step=sel=pane=elapsed=0;
+ stopBuffer();review=false;record=r;liveAt=r?r.events.length-1:-1;cache=r?summarize(r):{};page=mode=step=sel=pane=elapsed=0;
  focusNode=-1;follow=true;
- if(r&&busy(r))followCamera();
+ if(reviewing())chapters();updateFlow(busy(r));
  render();window.scrollTo(0,0)
 }
 function refreshRun(r){
  record=r;cache=summarize(r);
- if(follow&&busy(r))followCamera();
+ advanceLive();
  if(page===0){
   drawScene();inspect();
-  $('.stats').outerHTML=liveStats();$('.player').outerHTML=runStrip();
+  $('.stats').outerHTML=hasTrace()||busy(record)?processBanner():liveStats();$('.player').outerHTML=runStrip();
   $('.topactions').innerHTML=toolbar();
  }else if(page===3)$('#content').innerHTML=liveAudit();
  renderTop();

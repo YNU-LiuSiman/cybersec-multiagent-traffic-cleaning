@@ -133,6 +133,7 @@ def run_full_mas(
     client: LLMClient,
     label_filter: str = "Normal",
     max_coord_rounds: int = 3,
+    *, on_event=None,
 ) -> Dict[str, Any]:
     """Run full multi-agent control plane (pass `label_filter='ALL'` for `Ours w/o Anchor`)."""
     t0 = time.perf_counter()
@@ -141,11 +142,22 @@ def run_full_mas(
 
     node_reports, node_summaries = {}, {}
     for nid in node_ids:
+        if on_event:
+            on_event("diagnose", node=nid)
         node_reports[nid], node_summaries[nid] = run_node_agent(nid, sandboxes[nid], client, label_filter=label_filter)
 
+        if on_event:
+            on_event("report", node=nid, summaries=node_summaries[nid],
+                     parsed="parse_error" not in str(node_reports[nid].get("node_summary", {})))
+
+    if on_event:
+        on_event("upload", count=len(node_ids))
     coord_packet, cmp_quantiles, cmp_mi, agg_hist = _build_coordinator_packet(
         node_ids, label_filter, node_reports, node_summaries, coord_tools
     )
+    if on_event:
+        on_event("compare", comparison=cmp_mi, shifts=list(cmp_quantiles["flagged_scale_shifts"]),
+                 rare_classes=agg_hist.get("globally_rare_classes", []))
 
     messages: List[Dict[str, Any]] = [
         {"role": "system", "content": COORD_PROMPT_PATH.read_text(encoding="utf-8")},
@@ -168,7 +180,11 @@ def run_full_mas(
         tool_kwargs = fn_args.get("args") or {}
         if target_tool == "quantile_profile":
             tool_kwargs["label_filter"] = label_filter
+        if on_event:
+            on_event("query", node=target_node, tool=target_tool, round=rnd_idx, options=tool_kwargs)
         out = coord_tools.query_node(target_node, target_tool, tool_kwargs)
+        if on_event:
+            on_event("reply", node=target_node, tool=target_tool, round=rnd_idx, response=out)
         query_log.append({
             "round": rnd_idx, "node": target_node, "tool": target_tool,
             "args": tool_kwargs, "summary_keys": list(out.keys()), "result": out,
@@ -185,6 +201,8 @@ def run_full_mas(
         tag_prefix="coord",
         final_prompt="Maximum follow-up query rounds reached. Output ONLY the final JSON Remediation Plan now.",
     )
+    if on_event:
+        on_event("validate")
     plan, last_err = parse_json_with_retry(
         client=client,
         messages=messages,

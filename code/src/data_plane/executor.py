@@ -91,6 +91,7 @@ def execute_remediation_plan(
     nodes: Dict[str, pd.DataFrame],
     plan: Dict[str, Any],
     disable_rare_exempt: bool = False,
+    *, on_event=None,
 ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
     """Deterministically execute a validated remediation plan and return (merged_df, audit)."""
     validated = validate_plan(plan, valid_nodes=list(nodes.keys()))
@@ -103,8 +104,12 @@ def execute_remediation_plan(
 
     ordered = sorted(enumerate(validated), key=lambda pair: (ACTION_EXECUTION_ORDER[pair[1]["action"]], pair[0]))
 
+    if on_event:
+        on_event("accepted", count=len(ordered))
     for _, act in ordered:
         atype = act["action"]
+        if on_event:
+            on_event("apply", action=atype, node=act.get("node"), index=len(audit_steps)+1)
 
         if atype == "rename_columns":
             nid = act["node"]
@@ -180,6 +185,10 @@ def execute_remediation_plan(
         elif atype == "no_op":
             audit_steps.append({"action": atype, "node": act["node"], "evidence": act["evidence"]})
 
+        if on_event:
+            on_event("applied", outcome=audit_steps[-1].copy(), index=len(audit_steps))
+    if on_event:
+        on_event("merge")
     active_dfs = [work[nid] for nid in sorted(work.keys()) if nid not in quarantined]
     if not active_dfs:
         raise RuntimeError("All nodes were quarantined; cannot merge empty training set.")

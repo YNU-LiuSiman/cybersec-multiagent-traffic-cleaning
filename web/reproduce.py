@@ -20,7 +20,6 @@ def run(mode, seed, emit):
         raise ValueError("Unsupported experiment")
     emit(0, "加载项目与训练数据")
     from src.control_plane.mas_runner import run_full_mas, get_prompt_hashes
-    from src.control_plane.coord_tools import CoordinatorToolkit
     from src.data_plane.node_sandbox import NodeSandbox
     from src.data_plane.infra import clean_unsw_infra, UNSW_RARE4_CLASSES
     from src.data_plane.executor import execute_remediation_plan
@@ -37,42 +36,71 @@ def run(mode, seed, emit):
             raise ServiceError("提示词指纹已变化，无法用此版本复现归档")
     emit(0, f"构造第 {seed} 号场景")
     sc = generate_scenario(seed=seed, clean_control=seed>=200)
-    nodes, boxes, reports, mi = {}, {}, {}, {}
+    nodes, boxes, reports = {}, {}, {}
+    labels = {
+        "diagnose": "节点智能体开始诊断", "report": "完成本地诊断，暂存报告", "upload": "汇集所有节点的报告与统计摘要",
+        "compare": "比较正常流量分位数、互信息和类别分布", "query": "协调器向本地沙箱发出追问",
+        "reply": "沙箱向协调器返回复查摘要", "validate": "校验动作白名单、参数和证据",
+        "accepted": "执行器复核通过，按固定顺序处理", "apply": "执行动作", "applied": "动作完成",
+        "merge": "合并治理后的数据分区", "rules_compare": "固定规则比较互信息", "rules_noise": "固定规则完成本地置信学习",
+    }
+    tools = {"schema_profile": "检查字段结构", "row_health": "检测损坏记录",
+             "conservation_check": "核对字节守恒", "label_histogram": "统计类别分布",
+             "quantile_profile": "计算分位数", "feature_label_mi": "计算特征互信息", "confident_learning": "复查标签置信度"}
+
+    def summary(name, stats):
+        health, hist, schema = (stats[k] for k in ("row_health", "label_histogram", "schema_profile"))
+        counts = hist["class_counts"]
+        return dict(id=name, rows=health["n_rows"], bad=health["total_corrupted_rows"],
+                    unit=stats["conservation_check"]["laws"]["dbytes_eq_dpkts_x_dmean"].get("median_ratio_lhs_over_rhs"),
+                    median=stats["quantile_profile"]["quantiles"].get("dbytes", {}).get("p50"),
+                    classes=len(counts), attacks=hist["binary_attack_rate"], labels=counts,
+                    rare=sum(counts.get(c,0) for c in UNSW_RARE4_CLASSES),
+                    missing=schema["missing_canonical"], fields=schema["n_cols"])
+
+    def event(kind, **data):
+        # Whitelist the aggregate fields sent to the UI, never the full model packet.
+        if "summaries" in data:
+            data["summary"] = summary(data["node"], data.pop("summaries"))
+        if "comparison" in data:
+            outliers = data.pop("comparison")["top_cross_node_mi_outliers"]
+            if outliers:
+                data.update(feature=outliers[0]["col"], values=outliers[0]["per_node_mi_norm"])
+        if "options" in data:
+            opts = data.pop("options")
+            data["options"] = {k: opts[k] for k in ("exclude_cols", "exempt_classes", "label_filter") if k in opts}
+        if "response" in data:
+            out = data.pop("response")
+            if "suspected_noise_rate" in out:
+                data.update(noise=out["suspected_noise_rate"], confidence=out["mean_self_confidence"])
+            data["fields_returned"] = list(out)
+        if "outcome" in data:
+            result = data.pop("outcome")
+            data.update({k: result[k] for k in ("action", "node", "rows_removed", "factor", "rows_excluded") if k in result})
+        phase = 1 if kind in ("diagnose", "report", "upload") else 3 if kind in ("accepted","apply","applied","merge") else 2
+        emit(phase, labels[kind], kind=kind, **data)
 
     class Observed(NodeSandbox):
         def call_tool(self, tool_name, **kw):
-            if tool_name == "confident_learning":
-                emit(2, "复查本地标签", node=self.node_id)
-            out = super().call_tool(tool_name, **kw)
-            if tool_name == "confident_learning":
-                emit(2, "本地复查完成", node=self.node_id, noise=out["suspected_noise_rate"],
-                     confidence=out["mean_self_confidence"])
-            return out
+            phase = 2 if coordinating else 1
+            emit(phase, tools.get(tool_name, "运行本地工具"), node=self.node_id, tool=tool_name, kind="tool")
+            return super().call_tool(tool_name, **kw)
 
+    coordinating = False
     for name in sorted(sc.nodes):
-        nodes[name], reports[name] = clean_unsw_infra(sc.nodes[name])
-        boxes[name] = Observed(node_id=name, df=nodes[name], infra_report=reports[name])
-        box = boxes[name]
-        health = box.call_tool("row_health")
-        labels = box.call_tool("label_histogram")
-        schema = box.call_tool("schema_profile")
-        unit = box.call_tool("conservation_check")["laws"]["dbytes_eq_dpkts_x_dmean"].get("median_ratio_lhs_over_rhs")
-        med = box.call_tool("quantile_profile", cols=["dbytes"], label_filter="Normal")["quantiles"].get("dbytes", {}).get("p50")
-        counts = labels["class_counts"]
-        summary = dict(id=name, rows=health["n_rows"], bad=health["total_corrupted_rows"], unit=unit,
-                       median=med, classes=len(counts), attacks=labels["binary_attack_rate"],
-                       rare=sum(counts.get(c,0) for c in UNSW_RARE4_CLASSES), labels=counts,
-                       missing=schema["missing_canonical"], fields=schema["n_cols"])
-        emit(1, "基础统计完成", node=name, summary=summary)
-    for name, box in boxes.items():
-        mi[name] = box.call_tool("feature_label_mi")
-    outliers = CoordinatorToolkit(boxes).compare_mi(mi)["top_cross_node_mi_outliers"]
-    if outliers:
-        strongest = outliers[0]
-        emit(1, "跨节点互信息比较完成", feature=strongest["col"], values=strongest["per_node_mi_norm"])
+        nodes[name], report = clean_unsw_infra(sc.nodes[name])
+        reports[name] = report
+        boxes[name] = Observed(node_id=name, df=nodes[name], infra_report=report)
+        emit(1, "完成基础清理与字段规范化", node=name, kind="infra", rows_in=report.rows_in,
+             rows_out=report.rows_out, mapped=len(report.regex_mapped), headers=report.bad_header_rows,
+             invalid=report.corrupted_numeric_rows)
     if mode == "rules":
-        emit(2, "运行项目的固定规则基线与本地置信学习")
-        merged, plan, audit = run_static_pipeline(nodes, reports)
+        for name, box in boxes.items():
+            stats = {k: box.call_tool(k) for k in ("schema_profile", "row_health", "label_histogram",
+                                                   "conservation_check", "quantile_profile")}
+            emit(1, "采集固定规则对照的节点统计", node=name, kind="profile", summary=summary(name,stats))
+        emit(2, "固定规则按整表分位数与阈值决策", kind="rules")
+        merged, plan, audit = run_static_pipeline(nodes, reports, on_event=event)
     else:
         provider = ReplayLLMClient(source / "Ours-Full.jsonl") if replay else LiveClient(mode)
 
@@ -84,27 +112,31 @@ def run(mode, seed, emit):
                 return provider.get_usage_summary()
 
             def chat(self, *args, **kw):
+                nonlocal coordinating
                 tag = kw.get("tag", "")
                 target = next((n for n in nodes if tag.startswith("node_"+n+"_")), None)
                 phase = 1 if target else 2
-                emit(phase, "回放模型回复" if replay else "请求模型", node=target)
+                coordinating = target is None
+                emit(phase, "节点智能体分析本地证据" if target else "协调智能体研判汇总证据",
+                     node=target, kind="agent" if target else "decide")
                 res = provider.chat(*args, **kw)
                 tools = [tc["function"]["name"] for tc in res.tool_calls]
                 emit(phase, "模型已请求工具" if tools else "收到模型结论", node=target,
-                     call=dict(tag=tag, tools=tools, tokens=res.total_tokens, seconds=round(res.latency_s,3)))
+                     kind="response", call=dict(tag=tag, tools=tools, tokens=res.total_tokens, seconds=round(res.latency_s,3)))
                 return res
 
-        result = run_full_mas(boxes, Traced(), label_filter="Normal", max_coord_rounds=3)
+        result = run_full_mas(boxes, Traced(), label_filter="Normal", max_coord_rounds=3, on_event=event)
         plan = result["plan"]
         if plan.get("validation_failed") or not plan.get("actions"):
             raise ServiceError("模型未生成有效计划，已停止执行。可重试或选择归档复现。")
-        emit(3, f"已校验 {len(plan['actions'])} 项治理动作，开始执行", rounds=result["coord_query_rounds"])
-        merged, audit = execute_remediation_plan(nodes, plan)
+        emit(3, f"已校验 {len(plan['actions'])} 项治理动作，提交执行器", kind="plan", rounds=result["coord_query_rounds"],
+             actions=[dict(action=a["action"], node=a.get("node")) for a in plan["actions"]])
+        merged, audit = execute_remediation_plan(nodes, plan, on_event=event)
 
     control = evaluate_control_plane(plan, sc.ground_truth, exec_audit=audit)
     counts = audit["per_node_final_rows"]
     rare = int(merged["attack_cat"].isin(UNSW_RARE4_CLASSES).sum())
-    emit(3, "治理执行完成", steps=audit["steps"], counts=counts, control=control, rows=len(merged), rare=rare)
+    emit(3, "治理执行完成", kind="merged", steps=audit["steps"], counts=counts, control=control, rows=len(merged), rare=rare)
     scores = {}
     for i, clf in enumerate(("RF","HistGB")):
         emit(4+i, "训练并评估"+("随机森林" if i==0 else " HistGB"))

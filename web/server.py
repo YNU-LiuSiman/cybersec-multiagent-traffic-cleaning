@@ -20,7 +20,7 @@ TOKEN = secrets.token_hex(20)
 LOCK = threading.RLock()
 active = None
 worker = None
-assets = ("style.css", "topology.js", "live.js", "app.js")
+assets = ("style.css", "topology.js", "live.js", "process.js", "app.js")
 
 
 def persist(job):

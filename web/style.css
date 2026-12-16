@@ -536,3 +536,68 @@ nav button,.stat .row,.stageNames button,.btn,.panes button,.state,.label{font-w
  .presenter .inspectbody p{line-height:1.55}
  .presenter .key,.presenter .key .num,.presenter .hbar,.presenter .pill,.presenter .chart-title{font-size:15px}
 }
+
+/* Six actors and the current handoff */
+.stage .marker{translate:-50% 0;display:flex;align-items:center;gap:7px;font-size:clamp(13px,1.65cqw,18px);padding:5px 8px;line-height:1.35;letter-spacing:0}
+.stage .marker small{font:600 clamp(12px,1.46cqw,16px) 'Segoe UI','Microsoft YaHei UI',sans-serif}
+.stage .marker.core,.stage .marker.engine{display:grid;gap:2px;padding:5px 14px}
+.marker.core small,.stage .marker.core.chosen small,.stage .marker.engine small{color:white}
+.stage .marker.core{background:#194fc6;color:white;border-color:#1646ac}
+.stage .marker.engine{background:#006c5f;color:white;border-color:#075a55}
+.stage .marker.core.chosen,.stage .marker.engine.chosen{outline:3px solid #80a8ff;outline-offset:3px}
+.stage .marker.engine.chosen{outline-color:#59b9a5}
+.stage .marker.chosen:not(.core,.engine){background:#164ecc;color:#fff}
+.stage .marker.chosen small{color:#fff}
+.shots button[data-act]{font-size:14px}
+.stats.processline{display:flex;align-items:center;gap:18px;padding:15px var(--in);min-height:98px;background:#fff}
+.processline strong{font-size:clamp(17px,1.35vw,23px);font-weight:700}
+.processline p{font-size:15px;line-height:1.48;margin-top:4px}
+.stageflag{display:grid;place-items:center;gap:5px;min-width:84px;padding:7px 10px;background:#e8f0ff;color:#1146ae;border-radius:8px;font-weight:650;font-size:14px;white-space:nowrap}
+.stageflag .i{width:22px;height:22px}
+.procnav{gap:clamp(14px,1.6vw,23px)}
+.procnav button{white-space:nowrap}
+.flowrows{display:grid}
+.procrow{display:flex;align-items:center;justify-content:space-between;gap:7px;width:100%;padding:10px 9px;font-size:15px;color:#263c5c;border-bottom:1px solid #d9e3ef;text-align:left}
+.procrow b{color:#0d2444;text-align:right}
+button.procrow:hover,.procrow.current{color:#1047b7;background:#e6efff;border-radius:6px}
+.procrow.current b{color:#093fae}
+.toolgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.toolgrid>div{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600;padding:10px;border:1px solid var(--line);border-radius:7px;color:#415575}
+.toolgrid .doing{background:#1654dd;border-color:transparent;color:white}
+.toolgrid .checked{background:#e5f7f2;color:#006352;border-color:#acd7ce}
+.eventrow{display:grid;grid-template-columns:22px 1fr 18px;text-align:left;align-items:center;gap:9px;padding:11px 5px;border-bottom:1px solid var(--line);width:100%;font-size:14px}
+.eventrow.here{background:#ecf4ff;color:#0c42b4;font-weight:bold}
+.processbody .verdict{overflow-wrap:anywhere}
+.processbody .block h2{font-size:clamp(18px,1.4vw,24px)}
+.processbody .pill{font-size:14px}
+@media(max-width:1350px){.stageNames .num{display:none}.stageNames button{font-size:14px}}
+@media(max-width:1100px){.player{gap:12px}.stageNames button{font-size:13px}.player .clockbox time{font-size:12px}.procnav{gap:12px}}
+@media(min-width:1001px) and (max-height:844px){
+ .stats.processline{min-height:80px;padding-block:10px}
+ .procrow{padding-block:6px}.processbody{gap:9px}.processbody .block{gap:6px}
+ .toolgrid>div{padding:7px}.processbody p,.processline p{font-size:14px}
+ .stageflag{padding-block:5px;font-size:13px}
+}
+@media(max-width:1000px){
+ .inspectbody.processbody{display:flex;gap:15px}
+ .processline p{font-size:14px}.viewfoot>span{display:none}.viewfoot{justify-content:center}
+}
+@media(max-width:760px){
+ .stageNames{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+ .stageNames button{font-size:12px;justify-content:center}.stats.processline{padding:11px;gap:11px}
+ .stageflag{min-width:54px;font-size:12px;padding:6px}.processline strong{font-size:15px}.processline p{font-size:13px}
+ .shots button,.shots button[data-act]{min-width:25px;font-size:12px;padding:4px 6px}
+}
+@container (max-width:720px){
+ .stage .marker{font-size:13px;padding:4px 6px;gap:3px}.stage .marker small{font-size:11px}
+ .stage .marker.core,.stage .marker.engine{padding:4px 8px}
+}
+@container (max-width:530px){
+ .stage .marker{font-size:11px;padding:2px 4px}.stage .marker small{display:none}
+ .stage .marker.core,.stage .marker.engine{padding:3px 4px}
+}
+
+
+.catchup{white-space:nowrap;margin-left:auto;border-left:1px solid var(--line);padding-left:15px;font-size:13px;color:#354d70}
+.catchup b{color:#0a49c7;font-size:15px}
+@media(max-width:760px){.catchup{font-size:11px;padding-left:7px}.catchup b{font-size:12px}.stats.processline:has(.catchup) .stageflag{display:none}}

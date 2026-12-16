@@ -1,7 +1,7 @@
 // Perspective camera in world coordinates. The same scene survives selection and worker updates.
 const circuit=(()=>{
  const pal=['#164ed5','#00857c','#df641a','#7743c1'];
- const sites=[[-231,-201],[231,-201],[-231,201],[231,201],[0,0]];
+ const sites=[[-351,-231],[-148,-231],[-315,130],[-132,130],[100,-32],[345,-32]];
  const wide=[0,0,0,.555,1,0];
  const mix=(a,b,t)=>a+(b-a)*t;
  function mount(root){
@@ -9,7 +9,7 @@ const circuit=(()=>{
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   const markers=[...root.querySelectorAll('.marker')];
   let width,height,scale,pose=wide,start=wide,end=wide,began=0,duration=0,arc=0;
-  let focus=-1,selected=0,hover=-1,old=0,hits=[],clock=0,phase=0,ready=false;
+  let focus=-1,selected=0,hover=-1,old=0,hits=[],clock=0,phase={},ready=false,flowStart=0;
   function resize(){
    width=root.clientWidth;height=root.clientHeight;
    const dpr=Math.min(2,devicePixelRatio);
@@ -18,11 +18,12 @@ const circuit=(()=>{
   }
   const ro=new ResizeObserver(resize);ro.observe(root);resize();
   function update(i,j,s){
+   if(phase.route!==s.route||phase.target!==s.target)flowStart=clock;
    selected=i;phase=s;old=-1000;
    if(focus===j)return;
    const cross=focus>=0&&j>=0&&pose[5]>.24;
    focus=j;start=pose;began=performance.now();
-   end=j<0?wide:[...sites[j],(j%2?.26:-.25),.337,2.58,1];
+   end=j<0?wide:[...sites[j],(j%2?.26:-.25),.366,j===4?1.88:2.33,1];
    arc=cross?.56:.095;duration=reduced.matches?0:cross?1780:1320;
    ready=false;
    if(j>=0)root.classList.add('focused');root.classList.remove('settled');
@@ -35,7 +36,7 @@ const circuit=(()=>{
   canvas.onpointerleave=()=>hover=-1;
   canvas.onclick=e=>{
    const i=hit(e);
-   if(i===4&&focus<0)actions.hub();
+   if(i>=4)focusRole(i);
    else if(i>=0&&i<4){pause();moveSel(i)}
    else if(focus>=0)actions.fit();
   };
@@ -66,9 +67,9 @@ const circuit=(()=>{
    if(!ready&&u>.93){ready=true;root.classList.toggle('settled',focus>=0);root.classList.toggle('focused',focus>=0)}
    const [tx,tz,yaw,pitch,mag,close]=pose;
    const small=width<540;
-   scale=Math.min(width/930,(height-(small?85:72))/400)*mag;
+   scale=Math.min(width/950,(height-(small?82:95))/380)*mag;
    const cos=Math.cos(yaw),sin=Math.sin(yaw),up=Math.sin(pitch),forward=Math.cos(pitch);
-   const cx=width*(.5-close*(small?.205:.194)),cy=height*.50+scale*43;
+   const cx=width*(.5-close*(small?.205:.194)),cy=height*.50+scale*(40+close*7);
    const project=(x,z,h=0)=>{
     const dx=x-tx,dz=z-tz,depth=dx*sin+dz*cos;
     const k=scale*2250/(2250-depth*forward-(h-43)*up);
@@ -85,33 +86,29 @@ const circuit=(()=>{
     const [x,y]=project(i*192,j*192);
     line([[x-3,y],[x+3,y]],'#88a7ce',1.2);line([[x,y-2],[x,y+2]],'#88a7ce',1.2);
    }
-   // Routes are illustrative. Direction changes from collecting evidence to issuing a plan.
+   // Only active message routes carry a moving packet. Inactive links are dashed.
+   function route(points){
+    ctx.save();ctx.globalAlpha=(1-close)*(phase.route ? .28 : .72);
+    ctx.setLineDash([6,5]);line(points.map(([x,z])=>project(x,z,3)),'#8ca5c9',1.65);
+    ctx.restore()
+   }
    sites.slice(0,4).forEach(([x,z],i)=>{
-    ctx.save();ctx.globalAlpha=visibility(i)*(1-.65*close);
-    const c=i===selected?'#1456f1':'#5486c2';
-    for(const d of [-5,5]){
-     const route=[[x+d,z],[x+d,z*.72],[x*.42+d,z*.19],[0,0]];
-     const p=route.map(([a,b])=>project(a,b,1));
-     line(p,'#fafcff',5*scale);line(p,c,1.9*scale);
-     let travel=(clock*.41+i*.23+(d>0?.46:0))%1;
-     if(phase>1)travel=1-travel;
-     const q=(t)=>{let v=Math.min(.999999,t)*3,a=Math.floor(v);return p[a].map((x,j)=>mix(x,p[a+1][j],v-a))};
-     const point=q(travel);
-     line([q(Math.max(0,travel-.045)),point],'#2a63ef',4*scale);
-     circle(point,3.8*scale,'#1454e9');circle(point,2*scale,'#fff');
-    }
-    ctx.restore();
+    const back=i<2,outer=i%2===0;
+    const points=outer?[[x,z],[x,back?-430:280],[3,back?-430:280],[100,back?-202:137],sites[4]]:
+      [[x,z],[0,z],[100,-32]];
+    route(points)
    });
+   route([sites[4],sites[5]]);
    const sorted=sites.map(([x,z],i)=>({x,z,i})).sort((a,b)=>(a.z-b.z)*cos+(a.x-b.x)*sin);
    sorted.forEach(({x,z,i})=>{
-    const center=i===4,active=i===selected,hot=hover===i;
+    const center=i===4,executor=i===5,active=i===selected||phase.active.includes(i),hot=hover===i;
     const [sx,sy]=project(x,z,43),k=scale*2250/(2250-((x-tx)*sin+(z-tz)*cos)*forward);
     hits[i]=[sx,sy,76*k,76*k];
     if(visibility(i)<.01){hits[i]=[0,0,-1,-1];return}
     if(sx< -170*k||sx>width+170*k||sy< -180*k||sy>height+180*k)return;
     ctx.save();
     ctx.globalAlpha=Math.max(0,visibility(i));
-    const theta=center?.786+.09*Math.sin(clock*.56):.564;
+    const theta=center?.786+.09*Math.sin(clock*.56):executor?.65:.564;
     const a=Math.cos(theta),b=Math.sin(theta);
     const P=(X,Z,Y)=>project(x+X*a-Z*b,z+Z*a+X*b,Y);
     const rect=(X,Z,Y,U,V)=>[P(X,Z,Y),P(U,Z,Y),P(U,V,Y),P(X,V,Y)];
@@ -132,10 +129,30 @@ const circuit=(()=>{
     const shadow=ctx.createRadialGradient(0,0,12,0,0,111);
     shadow.addColorStop(0,'#12397b66');shadow.addColorStop(.65,'#254b8c29');shadow.addColorStop(1,'#2c579b00');
     ctx.fillStyle=shadow;ctx.fillRect(-115,-115,230,230);ctx.restore();
-    if(center){
+    if(executor){
+     const teal=active?'#008272':'#22685f';
+     if(active||hot){
+      for(let j=0;j<3;j++){
+       const v=clock*1.3+j*2.094;
+       ring(95,4,v,v+.72,teal,4*k)
+      }
+     }
+     ring(96,0,0,Math.PI*2,active?'#008976':'#79b5b5',active?3:1.3);
+     box(59,59,11,3,'#80cfc6','#197877','#0c535c','#114d57');
+     for(let j=-45;j<=45;j+=10){
+      path(rect(j,46,15,j+5,68),'#66b5ad','#1b6864');
+      path(rect(46,j,15,68,j+5),'#66b5ad','#1b6864')
+     }
+     box(52,52,13,16,'#c9fff3','#008f87','#126766',teal);
+     box(49,49,21,30,['#16656c','#052e47'],'#125265','#063448','#07324a');
+     box(44,44,9,53,['#44d5c2','#009786'],'#077a75','#005552','#056457');
+     floor(36,63,'#00615b','#adfff3',1.6*k);
+     line([P(-22,5,65),P(-2,21,65),P(13,-23,65)],'#fff',7*k);
+
+    }else if(center){
      ring(107,1,0,Math.PI*2,'#94bafc',1.5);
      ctx.setLineDash([2,5]);ring(120,1,0,Math.PI*2,'#3f79ed',1.5);ctx.setLineDash([]);
-     for(let j=0;j<4;j++){let v=j*1.57+clock*.4;ring(107,1,v,v+.41,'#1d60f4',3*k)}
+     for(let j=0;j<4;j++){let v=j*1.57+clock*(active?1.4:.12);ring(107,1,v,v+.41,'#1d60f4',3*k)}
      box(63,63,10,2,'#e8f3ff','#628acb','#204292','#3059a6');
      box(56,56,7,13,'#aaceff','#357aff','#1656e8','#2165ed');
      box(60,60,8,20,['#fff','#b4d2ff'],'#b3d1fe','#658dd4','#3465b4');
@@ -179,12 +196,44 @@ const circuit=(()=>{
      const O=P(7,0,83),U=P(37,0,83),V=P(7,30,83);
      ctx.save();ctx.transform((U[0]-O[0])/30,(U[1]-O[1])/30,(V[0]-O[0])/30,(V[1]-O[1])/30,...O);
      ctx.font='bold 39px Arial';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle=active?'#1658e3':'#38537e';ctx.fillText('0'+(i+1),0,2);ctx.restore();
+     if(phase.active.includes(i)&&phase.scanning){
+      const h=9+78*(.5+.5*Math.sin(clock*3.2));
+      path(rect(-56,-49,h,56,49),'#21cffe30','#0075f6',1.5*k);
+      line([P(-56,49,h),P(56,49,h),P(56,-49,h)],'#16cffa',2.7*k);
+     }
     }
     ctx.restore();
    });
+   // Lift messages above the hardware so their endpoints stay visible on a projector.
+   function packet(from,to,color,offset){
+    const a=project(...sites[from],from===4?106:74),b=project(...sites[to],to===4?106:74);
+    const loft=from===2||to===2?-12:from===3||to===3?14:Math.min(height*.23,Math.max(32,Math.abs(b[0]-a[0])*.24),Math.min(a[1],b[1])-44);
+    const point=t=>[mix(a[0],b[0],t),mix(a[1],b[1],t)-Math.sin(Math.PI*t)*loft];
+    const t=reduced.matches?.48:((clock-flowStart)*(phase.route==='query'?1.1:phase.route==='reply'?.77:.58)+offset+1)%1;
+    const z=small?.66:1;
+    ctx.save();ctx.globalAlpha=1-close;
+    const points=Array.from({length:37},(_,j)=>point(j/36));
+    line(points,'#ffffffc9',5*z);line(points,color,2.4*z);
+    const [ax,ay]=point(.67),[ux,uy]=point(.66);
+    ctx.save();ctx.translate(ax,ay);ctx.rotate(Math.atan2(ay-uy,ax-ux));ctx.scale(z,z);
+    path([[10,0],[-8,-7],[-8,7]],color,'#fff',1.5);ctx.restore();
+    const [x,y]=point(t);
+    ctx.translate(x,y);ctx.scale(z,z);
+    path([[-13,-16],[6,-16],[13,-9],[13,16],[-13,16]],color,'#fff',2.2);
+    line([[-6,-6],[3,-6]],'#fff',2.1);
+    line([[-6,0],[6,0]],'#fff',2.1);
+    line([[-6,6],[5,6]],'#fff',2.1);
+    ctx.restore()
+   }
+   if(close<.95){
+    if(phase.route==='upload')for(let j=0;j<4;j++)packet(j,4,'#154ecf',j*.23);
+    if(phase.route==='query'&&phase.target>=0)packet(4,phase.target,'#b74709',0);
+    if(phase.route==='reply'&&phase.target>=0)packet(phase.target,4,'#134ed1',0);
+    if(phase.route==='plan')packet(4,5,'#007361',0)
+   }
    markers.forEach((m,i)=>{
-    const [x,y]=hits[i];const offset=i===4?0:(i%2?1:-1)*scale*88;
-    m.style.left=x+offset+'px';m.style.top=(i===4?y+scale*110:y)+'px'
+    const [x,y]=hits[i];
+    m.style.left=x+'px';m.style.top=(y+scale*(i===4?121:i===5?102:i<2?74:86))+'px'
    });
   }
   requestAnimationFrame(frame);

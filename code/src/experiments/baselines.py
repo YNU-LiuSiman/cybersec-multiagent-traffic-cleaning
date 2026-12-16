@@ -119,6 +119,7 @@ def run_static_pipeline(
     mi_gap_thresh: float = 0.35,           # fixed cross-node MI gap threshold
     mi_max_thresh: float = 0.50,           # fixed peak MI threshold
     cl_noise_thresh: float = 0.12,         # fixed suspected noise rate threshold
+    *, on_event=None,
 ) -> Tuple[pd.DataFrame, Dict[str, Any], Dict[str, Any]]:
     """Baseline 4 (Critical Non-LLM Control): Static-Pipeline using the EXACT same Python tools.
 
@@ -222,6 +223,8 @@ def run_static_pipeline(
     # 3. Cross-node MI outlier check
     mi_sums = {nid: coord.query_node(nid, "feature_label_mi") for nid in node_ids}
     cmp_mi = coord.compare_mi(mi_sums)
+    if on_event:
+        on_event("rules_compare", comparison=cmp_mi)
     dropped_cols: List[str] = []
     for row in cmp_mi.get("top_cross_node_mi_outliers", []):
         if row["max_mi_norm"] >= mi_max_thresh and row["gap_max_minus_median"] >= mi_gap_thresh:
@@ -241,6 +244,8 @@ def run_static_pipeline(
     # 4. Confident Learning check (with dropped cols excluded, NO rare-class exemption)
     for nid in node_ids:
         cl = coord.query_node(nid, "confident_learning", {"exclude_cols": dropped_cols, "exempt_classes": []})
+        if on_event:
+            on_event("rules_noise", node=nid, response=cl)
         if cl["suspected_noise_rate"] >= cl_noise_thresh:
             actions.append(
                 {
@@ -263,7 +268,7 @@ def run_static_pipeline(
         "diagnosis_summary": "Static-Pipeline deterministic fixed-threshold baseline.",
         "actions": actions,
     }
-    merged, audit = execute_remediation_plan(cleaned_nodes, plan)
+    merged, audit = execute_remediation_plan(cleaned_nodes, plan, on_event=on_event)
     return merged, plan, audit
 
 
